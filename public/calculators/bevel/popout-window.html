@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bevel Gear 2D Popout Viewer</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #c5cbd3;
+            --card-bg: #d7dce2;
+            --panel-bg: #e2e6eb;
+            --viewport-bg: #d0d5dd;
+            --card-border: #aab2bd;
+            --input-border: #9da6b3;
+            --primary-color: #ff800d;
+            --primary-hover: #e87000;
+            --primary-text-on: #141517;
+            --text-main: #1b1f26;
+            --text-muted: #4b5563;
+            --font-family: 'Roboto', 'Segoe UI', system-ui, -apple-system, sans-serif;
+            --transition: 0.16s ease;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background: var(--bg-color);
+            color: var(--text-main);
+            font-family: var(--font-family);
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+        }
+        .bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0.55rem 1rem;
+            background: var(--card-bg);
+            border-bottom: 1px solid var(--card-border);
+            gap: 0.75rem;
+        }
+        .title { font-size: 0.96rem; font-weight: 600; color: var(--text-main); }
+        .actions { display: flex; gap: 0.5rem; }
+        button {
+            background: var(--panel-bg);
+            color: var(--text-main);
+            border: 1px solid var(--input-border);
+            border-radius: 4px;
+            padding: 0.35rem 0.75rem;
+            font-family: inherit;
+            font-size: 0.82rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background var(--transition), border-color var(--transition), color var(--transition);
+        }
+        button:hover {
+            background: var(--primary-color);
+            color: var(--primary-text-on);
+            border-color: var(--primary-hover);
+        }
+        .stage {
+            flex: 1;
+            position: relative;
+            overflow: hidden;
+            cursor: grab;
+            background: var(--viewport-bg);
+        }
+        .stage:active { cursor: grabbing; }
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div class="bar">
+        <span class="title" id="popout-title">2D View</span>
+        <div class="actions">
+            <button id="btn-save">Save PNG</button>
+        </div>
+    </div>
+    <div class="stage" id="stage">
+        <canvas id="popout-canvas"></canvas>
+    </div>
+    <script>
+        (function () {
+            const canvas = document.getElementById('popout-canvas');
+            const ctx = canvas.getContext('2d');
+            const titleEl = document.getElementById('popout-title');
+            const stage = document.getElementById('stage');
+
+            let img = null;
+            let zoom = 1;
+            let panX = 0;
+            let panY = 0;
+            let dragging = false;
+            let lastX = 0;
+            let lastY = 0;
+
+            function resize() {
+                const dpr = window.devicePixelRatio || 1;
+                canvas.width = Math.max(1, Math.floor(stage.clientWidth * dpr));
+                canvas.height = Math.max(1, Math.floor(stage.clientHeight * dpr));
+                draw();
+            }
+
+            function draw() {
+                ctx.fillStyle = '#d0d5dd';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                if (!img) return;
+                const scaleFit = Math.min(canvas.width / img.width, canvas.height / img.height) * 0.96;
+                const w = img.width * scaleFit * zoom;
+                const h = img.height * scaleFit * zoom;
+                const x = (canvas.width - w) / 2 + panX;
+                const y = (canvas.height - h) / 2 + panY;
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
+                ctx.drawImage(img, x, y, w, h);
+            }
+
+            function resetView() {
+                zoom = 1; panX = 0; panY = 0;
+                draw();
+            }
+
+            stage.title = 'Scroll to zoom, drag to pan, double-click to reset view';
+
+            stage.addEventListener('wheel', e => {
+                e.preventDefault();
+                const dpr = window.devicePixelRatio || 1;
+                const rect = stage.getBoundingClientRect();
+                const mx = (e.clientX - rect.left) * dpr;
+                const my = (e.clientY - rect.top) * dpr;
+                const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+                const newZoom = Math.max(0.25, Math.min(12, zoom * factor));
+                const ratio = newZoom / zoom;
+                const dx = mx - canvas.width / 2 - panX;
+                const dy = my - canvas.height / 2 - panY;
+                panX -= dx * (ratio - 1);
+                panY -= dy * (ratio - 1);
+                zoom = newZoom;
+                draw();
+            }, { passive: false });
+
+            stage.addEventListener('dblclick', e => {
+                e.preventDefault();
+                resetView();
+            });
+
+            stage.addEventListener('mousedown', e => {
+                dragging = true;
+                lastX = e.clientX;
+                lastY = e.clientY;
+            });
+            window.addEventListener('mousemove', e => {
+                if (!dragging) return;
+                const dpr = window.devicePixelRatio || 1;
+                panX += (e.clientX - lastX) * dpr;
+                panY += (e.clientY - lastY) * dpr;
+                lastX = e.clientX;
+                lastY = e.clientY;
+                draw();
+            });
+            window.addEventListener('mouseup', () => { dragging = false; });
+
+            document.getElementById('btn-save').addEventListener('click', () => {
+                if (!img) return;
+                const a = document.createElement('a');
+                a.href = img.src;
+                a.download = (titleEl.textContent || 'bevel-view').replace(/[^a-z0-9_-]+/gi, '_') + '.png';
+                a.click();
+            });
+
+            window.addEventListener('resize', resize);
+
+            window.addEventListener('message', e => {
+                const msg = e.data;
+                if (!msg || msg.type !== 'popout-data') return;
+                if (msg.title) {
+                    titleEl.textContent = msg.title;
+                    document.title = msg.title + ' — Bevel Gear Design';
+                }
+                if (msg.dataUrl) {
+                    const nextImg = new Image();
+                    nextImg.onload = () => { img = nextImg; draw(); };
+                    nextImg.src = msg.dataUrl;
+                }
+            });
+
+            resize();
+            if (window.opener) {
+                window.opener.postMessage({ type: 'popout-ready', key: window.name }, '*');
+            }
+        })();
+    </script>
+</body>
+</html>

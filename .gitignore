@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+src-tauri/target/
+
+# Reference standards & large PDFs (do not upload to GitHub)
+Relevant standards/
+*.pdf
+
+# User-specific / private custom bearing catalogs
+custom-bearings.json
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log

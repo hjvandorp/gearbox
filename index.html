@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gearbox Design Studio — ISO 3952 Sketcher &amp; Kinematics</title>
+  <link rel="stylesheet" href="./src/styles.css" />
+</head>
+<body>
+  <!-- Top Engineering Toolbar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark">GBX</span>
+        <div>
+          <div class="brand-title">Gearbox Design Studio</div>
+          <div class="brand-sub">ISO 3952 Sketcher &amp; System Kinematics</div>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <label class="inline-field" title="Load a starter gearbox architecture">
+        <span>Preset</span>
+        <select id="preset-select"></select>
+      </label>
+
+      <input id="project-name" class="project-name-input" type="text" placeholder="Project Name" />
+    </div>
+
+    <div class="topbar-right">
+      <button id="btn-undo" class="btn btn-icon" title="Undo (Ctrl+Z)" disabled>↶</button>
+      <button id="btn-redo" class="btn btn-icon" title="Redo (Ctrl+Y)" disabled>↷</button>
+
+      <div class="divider"></div>
+
+      <select id="standalone-select" class="compact-select" title="Launch a standalone calculator window">
+        <option value="">Standalone Calcs ▾</option>
+        <option value="cylindrical">Cylindrical Gear (ISO 6336)</option>
+        <option value="bevel">Bevel Gear (ISO 10300)</option>
+        <option value="bearing">Rolling Bearing (ISO 281 / 16281)</option>
+        <option value="shaft">Detailed Shaft Designer (DIN 743)</option>
+        <option value="joint">Keyway &amp; Spline Designer (DIN 6885 / 5480)</option>
+      </select>
+
+      <select id="unit-select" class="compact-select" title="Display Unit System (Canonical SI stored internally)">
+        <option value="metric">SI Metric</option>
+        <option value="imperial">US Customary</option>
+      </select>
+
+      <button id="btn-report" class="btn" title="Open printable Unified Gearbox Engineering Report">Report ↗</button>
+      <button id="btn-new" class="btn" title="Start a new blank gearbox project (Ctrl+N)">New</button>
+      <button id="btn-open" class="btn" title="Open a .gbx project file (Ctrl+O)">Open</button>
+      <button id="btn-save" class="btn btn-primary" title="Save current .gbx project (Ctrl+S)">Save</button>
+      <button id="btn-save-as" class="btn" title="Save project as a new .gbx file (Ctrl+Shift+S)">Save As</button>
+      <span id="runtime-badge" class="runtime-badge">Web Browser</span>
+    </div>
+  </header>
+
+  <!-- Main 3-Column Workbench -->
+  <main class="workbench">
+    <!-- Left Drag-and-Drop Element Palette -->
+    <aside class="sidebar-left" id="sidebar-left">
+      <div class="panel-header">
+        <span>ISO 3952 Palette</span>
+        <span class="hint-tag">Drag or click</span>
+      </div>
+
+      <div class="palette-section">
+        <div class="section-label">Add Structure</div>
+        <div class="action-grid">
+          <button id="btn-add-shaft" class="btn btn-sm">+ Parallel Shaft</button>
+          <button id="btn-add-bevel-shaft" class="btn btn-sm">+ 90° Bevel Shaft</button>
+          <button id="btn-add-planetary" class="btn btn-sm btn-accent-outline">+ Planetary Stage</button>
+          <button id="btn-insert-group" class="btn btn-sm" title="Insert a saved Sub-Assembly Group (.gbxgroup)">+ Insert Group (.gbxgroup)</button>
+        </div>
+      </div>
+
+      <div class="palette-section">
+        <div class="section-label">Add Elements (Drag or Click)</div>
+        <div id="palette-list" class="palette-list"></div>
+      </div>
+
+      <div class="palette-section">
+        <div class="section-label">Viewport &amp; Labels</div>
+        <div class="action-grid two-col">
+          <button id="btn-fit" class="btn btn-sm">Fit View</button>
+          <button id="btn-zoom-in" class="btn btn-sm">Zoom +</button>
+          <button id="btn-zoom-out" class="btn btn-sm">Zoom −</button>
+          <button id="btn-toggle-grid" class="btn btn-sm active">Grid</button>
+        </div>
+        <div class="slider-row">
+          <label for="fea-overlay-select">FEA Shaft Overlay</label>
+          <select id="fea-overlay-select">
+            <option value="none">None</option>
+            <option value="deflection">Deflection δ (µm)</option>
+            <option value="moment">Bending Moment M (N·m)</option>
+            <option value="shear">Shear Force V (N)</option>
+            <option value="stress">von Mises Stress (MPa)</option>
+          </select>
+        </div>
+        <div class="slider-row">
+          <label for="global-label-scale">Label Size <span id="global-label-scale-val">100%</span></label>
+          <input id="global-label-scale" type="range" min="0.65" max="1.8" step="0.05" value="1.0" />
+        </div>
+        <label class="checkbox-row">
+          <input id="chk-kin-overlay" type="checkbox" checked />
+          <span>Show Callout Bubbles</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="chk-show-legend" type="checkbox" checked />
+          <span>Show Drawing Legend</span>
+        </label>
+      </div>
+
+      <div class="sidebar-left-states" id="operating-states-pane">
+        <div class="panel-header">
+          <span>Operating States</span>
+          <span id="op-states-count" style="font-size:10.5px;color:var(--text-muted);font-family:var(--mono-font);">0 clutches</span>
+        </div>
+        <div id="operating-states-body" class="operating-states-body"></div>
+      </div>
+    </aside>
+
+    <div class="splitter splitter-v" id="splitter-left" title="Drag to resize left panel"></div>
+
+    <!-- Center 2D Sketcher + Bottom Kinematics Results Drawer -->
+    <section class="workspace-center">
+      <!-- KPI Summary Strip + 2D/3D View Mode Switcher -->
+      <div class="kpi-bar">
+        <div id="kpi-strip" class="kpi-strip"></div>
+        <div class="view-switcher" role="group" aria-label="Viewport Mode">
+          <button type="button" class="btn btn-xs active" data-view-mode="2d">2D Sketcher</button>
+          <button type="button" class="btn btn-xs" data-view-mode="split">Split 2D/3D</button>
+          <button type="button" class="btn btn-xs" data-view-mode="3d">3D Assembly</button>
+        </div>
+      </div>
+
+      <!-- 2D + 3D Viewport Area -->
+      <div class="viewport-area mode-2d" id="viewport-area">
+        <div class="canvas-wrapper" id="canvas-wrapper">
+          <svg id="sketcher-svg" class="sketcher-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+          <div id="sketcher-legend" class="sketcher-legend"></div>
+          <div class="canvas-hint" id="canvas-hint">
+            Drag or click palette item → click shaft to place · Drag any numbered bubble to move it · Double-click gear/bearing/shaft for detailed design
+          </div>
+        </div>
+
+        <div class="splitter splitter-v hidden" id="splitter-2d3d" title="Drag to resize 2D / 3D split"></div>
+
+        <div class="view3d-wrapper hidden" id="view3d-wrapper">
+          <div id="view3d-host" class="view3d-host" title="Drag to orbit · Scroll to zoom · Double-click to reset view"></div>
+          <div class="view3d-toolbar">
+            <label><input type="checkbox" id="chk-3d-animate" /> Rotate</label>
+            <label><input type="checkbox" id="chk-3d-defl" /> FEA Deflection (500×)</label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Kinematics & Power-Flow Results Drawer -->
+      <div class="splitter splitter-h" id="splitter-bottom" title="Drag to resize bottom results panel"></div>
+      <div class="results-drawer" id="results-drawer">
+        <div class="results-tabs">
+          <button class="tab-btn active" data-res-tab="shafts">Shafts &amp; Speeds</button>
+          <button class="tab-btn" data-res-tab="fea">Shaft FEA &amp; Bearings</button>
+          <button class="tab-btn" data-res-tab="meshes">Gear Meshes</button>
+          <button class="tab-btn" data-res-tab="planetary">Planetary Stages</button>
+          <button class="tab-btn" data-res-tab="outputs">Power Outputs</button>
+          <button class="tab-btn" data-res-tab="ratings">System Ratings</button>
+          <button class="tab-btn" data-res-tab="bom">BOM</button>
+          <div class="spacer"></div>
+          <span id="validation-badge" class="validation-badge ok">OK</span>
+          <button id="btn-toggle-drawer" class="btn btn-xs">▾</button>
+        </div>
+        <div id="results-body" class="results-body"></div>
+      </div>
+    </section>
+
+    <div class="splitter splitter-v" id="splitter-right" title="Drag to resize right inspector"></div>
+
+    <!-- Right Properties Inspector + Bottom Load Spectrum / K_A Pane -->
+    <aside class="sidebar-right" id="sidebar-right">
+      <div class="sidebar-right-top" id="sidebar-right-top">
+        <div class="panel-header">
+          <span id="inspector-title">Properties Inspector</span>
+        </div>
+        <div id="inspector-body" class="inspector-body"></div>
+      </div>
+
+      <div class="splitter splitter-h" id="splitter-right-v" title="Drag to resize Load Spectrum panel"></div>
+
+      <div class="sidebar-right-bottom" id="load-spectrum-pane">
+        <div class="panel-header">
+          <span>Load Spectrum and Application Factor</span>
+          <button id="btn-toggle-ls-pane" class="btn btn-xs" title="Collapse or expand Load Spectrum panel">▾</button>
+        </div>
+        <div id="load-spectrum-body" class="load-spectrum-body"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

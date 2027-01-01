@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Engineering Report</title>
+  <style>
+    body {
+      font-family: 'Segoe UI', Roboto, sans-serif;
+      background: #f1f5f9;
+      color: #334155;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="loading-msg">Loading engineering report…</div>
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const key = params.get('key');
+      if (!key) {
+        document.getElementById('loading-msg').textContent = 'No report key specified.';
+        return;
+      }
+
+      let rendered = false;
+      function renderHTML(html) {
+        if (rendered || !html) return;
+        rendered = true;
+        const msg = document.getElementById('loading-msg');
+        if (msg) msg.remove();
+        // Defer one tick so the initial HTML parser finishes before document.open() replaces the full document
+        setTimeout(() => {
+          document.open();
+          document.write(html);
+          document.close();
+        }, 0);
+      }
+
+      // 1. Check localStorage first (fast path for smaller reports)
+      try {
+        const stored = localStorage.getItem(key);
+        if (stored) {
+          localStorage.removeItem(key);
+          renderHTML(stored);
+          return;
+        }
+      } catch (_) {}
+
+      // 2. Receive full HTML over BroadcastChannel (handles large reports with embedded PNGs)
+      if (typeof BroadcastChannel !== 'undefined') {
+        const ch = new BroadcastChannel('gbx-report-viewer-v1');
+        ch.addEventListener('message', (e) => {
+          const msg = e.data;
+          if (msg && msg.type === 'report:html' && msg.key === key) {
+            ch.close();
+            renderHTML(msg.html);
+          }
+        });
+        ch.postMessage({ type: 'report:ready', key });
+      }
+    })();
+  </script>
+</body>
+</html>

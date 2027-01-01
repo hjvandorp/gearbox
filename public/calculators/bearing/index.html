@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rolling Bearing Design &amp; Rating</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700&family=Roboto+Mono:wght@400;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+    <div class="container">
+        <!-- TOP CONTROL BAR (CAD TOOLBAR) -->
+        <div class="top-controls-card">
+            <div class="top-controls-row">
+                <div id="custom-json-drop-zone" class="drop-zone"
+                    title="Drop a custom-bearings.json file or click to import into your Custom Catalog">
+                    <span class="drop-zone-text">Drop <strong>custom-bearings.json</strong> here or click to load</span>
+                    <input type="file" id="custom-json-file-input" accept=".json,application/json" class="hidden">
+                </div>
+
+                <div class="controls-actions">
+                    <div class="unit-toggle-group" role="group" aria-label="Unit System">
+                        <button type="button" class="unit-toggle-btn active" data-unit="metric" aria-pressed="true">Metric (SI)</button>
+                        <button type="button" class="unit-toggle-btn" data-unit="us" aria-pressed="false">US Customary</button>
+                    </div>
+                    <button type="button" id="export-custom-json-btn" class="action-btn"
+                        title="Export current bearing (or full custom catalog with current bearing appended) as custom-bearings.json">Export custom-bearings.json</button>
+                    <button type="button" id="calc-all-btn" class="primary-btn">Calculate All</button>
+                    <button type="button" id="report-btn" class="action-btn">Report (PDF)</button>
+                </div>
+            </div>
+
+            <div class="preset-bar">
+                <label class="preset-label" for="preset-select">Load Bearing Preset:</label>
+                <select id="preset-select" class="preset-select" aria-label="Load Bearing Preset">
+                    <option value="">— Select a Preset —</option>
+                    <option value="dgbb_6208">6208 — Deep Groove Ball Bearing</option>
+                    <option value="acbb_7208b">7208 B — 40° Angular Contact Ball</option>
+                    <option value="acbb_7208b_db">7208 B DB — Matched Back-to-Back ACBB Pair</option>
+                    <option value="sabb_2208">2208 — Double-Row Self-Aligning Ball</option>
+                    <option value="crb_nu208">NU 208 — Cylindrical Roller Bearing</option>
+                    <option value="trb_30208">30208 — Tapered Roller Bearing</option>
+                    <option value="srb_22210">22210 — Double-Row Spherical Roller</option>
+                    <option value="tbb_51208">51208 — Thrust Ball Bearing (90°)</option>
+                    <option value="tsrb_29412">29412 — Spherical Thrust Roller (50°)</option>
+                </select>
+                <span class="preset-divider" aria-hidden="true"></span>
+                <button type="button" id="open-about-btn" class="action-btn small-btn"
+                    title="Referenced ISO standards and methodology">About</button>
+                <div class="header-meta-row" style="margin-top:0;margin-left:auto;">
+                    <span id="header-warning-pill" class="status-pill ok" title="Click to view design &amp; standard checks">✓ Ready</span>
+                    <span id="header-summary-pill" class="status-pill" style="cursor:default;">Radial Ball • Deep Groove</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- MAIN WORKSPACE CARD -->
+        <div class="calculator-card">
+            <nav class="tabs" role="tablist">
+                <button type="button" class="tab-btn active" data-tab="tab-geometry">1. Basic Geometry</button>
+                <button type="button" class="tab-btn" data-tab="tab-contact">2. Internal Geometry &amp; Contact</button>
+                <button type="button" class="tab-btn" data-tab="tab-ratings">3. Load Ratings</button>
+                <button type="button" class="tab-btn" data-tab="tab-factors">4. Load Factors &amp; Quick Check</button>
+                <button type="button" class="tab-btn" data-tab="tab-graphics">5. Graphics (2D &amp; 3D)</button>
+            </nav>
+
+            <!-- =============================================================== -->
+            <!-- TAB 1: BASIC GEOMETRY -->
+            <!-- =============================================================== -->
+            <section id="tab-geometry" class="tab-content active">
+                <div class="grid-2">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Bearing Classification &amp; Arrangement</span>
+                            <div class="panel-header-actions">
+                                <button type="button" id="btn-open-std-bearings" class="primary-btn small-btn"
+                                    title="Browse Standard (ISO / DIN / ABMA) or Custom bearings by type, d, D, and B">Choose Bearing…</button>
+                                <button type="button" id="btn-save-custom-bearing" class="action-btn small-btn"
+                                    title="Save the current bearing configuration into your Custom Catalog">＋ Save to Custom Catalog</button>
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="input-group">
+                                <label for="project-name">Bearing Designation / Project</label>
+                                <input type="text" id="project-name" value="6208 — Deep Groove Ball Bearing" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="bearing-class">Bearing Class</label>
+                                <select id="bearing-class" data-persist>
+                                    <option value="radial_ball" selected>Radial Ball Bearing (α ≤ 45°)</option>
+                                    <option value="thrust_ball">Thrust Ball Bearing (α &gt; 45°)</option>
+                                    <option value="radial_roller">Radial Roller Bearing (α ≤ 45°)</option>
+                                    <option value="thrust_roller">Thrust Roller Bearing (α &gt; 45°)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="bearing-subtype">Bearing Subtype</label>
+                                <select id="bearing-subtype" data-persist></select>
+                            </div>
+                            <div class="input-group">
+                                <label for="bearing-arrangement">Arrangement</label>
+                                <select id="bearing-arrangement" data-persist></select>
+                            </div>
+                            <div class="input-group hidden" id="group-tandem-n">
+                                <label for="tandem-n">Tandem Bearings <span class="sym">N</span></label>
+                                <input type="number" id="tandem-n" value="2" min="2" max="10" step="1" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="rows-i">Rows per Bearing <span class="sym">i</span></label>
+                                <input type="number" id="rows-i" value="1" min="1" max="4" step="1" data-persist>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Envelope Dimensions</span>
+                            <span class="section-subtitle">Used for D<sub>pw</sub> est., fitment &amp; 2D/3D CAD</span>
+                        </div>
+                        <div class="grid-3">
+                            <div class="input-group" id="group-bore-d">
+                                <label for="bore-d">Bore Dia <span class="sym">d</span> <span class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="bore-d" value="40" min="1" step="0.5" data-unit-type="length" data-persist>
+                            </div>
+                            <div class="input-group" id="group-od-D">
+                                <label for="od-D">Outside Dia <span class="sym">D</span> <span class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="od-D" value="80" min="3" step="0.5" data-unit-type="length" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="width-B">Width / Height <span class="sym">B</span> <span class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="width-B" value="18" min="1" step="0.5" data-unit-type="length" data-persist>
+                            </div>
+                        </div>
+                        <div id="group-comp-races" style="margin-top:0.5rem;display:flex;gap:1.1rem;align-items:center;flex-wrap:wrap;font-size:0.82rem;">
+                            <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;font-weight:500;">
+                                <input type="checkbox" id="comp-inner-race" data-persist>
+                                Component as Inner Race <span style="color:var(--text-muted);">(no inner ring)</span>
+                            </label>
+                            <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;font-weight:500;">
+                                <input type="checkbox" id="comp-outer-race" data-persist>
+                                Component as Outer Race <span style="color:var(--text-muted);">(no outer ring)</span>
+                            </label>
+                        </div>
+                        <div style="margin-top:0.55rem;display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+                            <button type="button" id="est-dpw-btn" class="action-btn small-btn"
+                                title="Set pitch diameter Dpw = 0.5 × (d + D)">Set D<sub>pw</sub> = 0.5(d + D)</button>
+                            <span id="geom-derived-summary" style="font-size:0.8rem;color:var(--text-muted);"></span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="grid-2" style="margin-top:0.75rem;">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Rolling Element Macrogeometry</span>
+                            <span class="section-subtitle">ISO 76 &amp; ISO 281 Primary Inputs</span>
+                        </div>
+                        <div class="grid-3">
+                            <div class="input-group" id="group-Dw">
+                                <label for="Dw">Ball Diameter <span class="sym">D<sub>w</sub></span> <span class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="Dw" value="11.906" min="0.5" step="0.1" data-unit-type="length" data-persist>
+                            </div>
+                            <div class="input-group hidden" id="group-Dwe">
+                                <label for="Dwe">Roller Diameter <span class="sym">D<sub>we</sub></span> <span class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="Dwe" value="11.0" min="0.5" step="0.1" data-unit-type="length" data-persist>
+                            </div>
+                            <div class="input-group hidden" id="group-Lwe">
+                                <label for="Lwe">Eff. Roller Length <span class="sym">L<sub>we</sub></span> <span class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="Lwe" value="11.5" min="0.5" step="0.1" data-unit-type="length" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="Dpw">Pitch Diameter <span class="sym">D<sub>pw</sub></span> <span class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="Dpw" value="60" min="2" step="0.5" data-unit-type="length" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="Z">Elements / Row <span class="sym">Z</span></label>
+                                <input type="number" id="Z" value="9" min="3" max="200" step="1" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="alpha-deg">Contact Angle <span class="sym">α</span> <span class="unit-tag">deg</span></label>
+                                <input type="number" id="alpha-deg" value="0" min="0" max="90" step="0.5" data-persist>
+                            </div>
+                        </div>
+                        <div class="results-grid" style="margin-top:0.65rem;" id="tab1-macro-results"></div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Material &amp; Rating Factor</span>
+                            <span class="section-subtitle">Hardened Bearing Steel (ISO 76 / 281)</span>
+                        </div>
+                        <div class="grid-3">
+                            <div class="input-group">
+                                <label for="mat-E">Elastic Modulus <span class="sym">E</span> <span class="unit-tag" data-unit-label="stress">MPa</span></label>
+                                <input type="number" id="mat-E" value="207000" min="50000" step="1000" data-unit-type="stress" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="mat-nu">Poisson's Ratio <span class="sym">ν<sub>E</sub></span></label>
+                                <input type="number" id="mat-nu" value="0.3" min="0.1" max="0.45" step="0.01" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="bm-override">Override <span class="sym">b<sub>m</sub></span> <span class="unit-tag">blank=ISO</span></label>
+                                <input type="number" id="bm-override" value="" placeholder="Auto" min="0.5" max="2.0" step="0.05" data-persist>
+                            </div>
+                        </div>
+                        <div class="results-grid" style="margin-top:0.65rem;" id="tab1-quick-summary"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- =============================================================== -->
+            <!-- TAB 2: INTERNAL GEOMETRY & CONTACT -->
+            <!-- =============================================================== -->
+            <section id="tab-contact" class="tab-content">
+                <!-- Ball Bearing Internal Geometry -->
+                <div id="contact-ball-section">
+                    <div class="grid-2">
+                        <div class="panel">
+                            <div class="panel-header">
+                                <span class="section-title">Raceway Groove Conformities</span>
+                                <span class="section-subtitle">ISO 76 A1:2017 / ISO/TR 1281-1 / ISO/TS 16281</span>
+                            </div>
+                            <div class="grid-3">
+                                <div class="input-group">
+                                    <label for="fi-ratio">Inner Ratio <span class="sym">f<sub>i</sub> = r<sub>i</sub>/D<sub>w</sub></span></label>
+                                    <input type="number" id="fi-ratio" value="0.515" min="0.501" max="10" step="0.005" data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="fe-ratio">Outer Ratio <span class="sym">f<sub>e</sub> = r<sub>e</sub>/D<sub>w</sub></span></label>
+                                    <input type="number" id="fe-ratio" value="0.525" min="0.501" max="50" step="0.005" data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="clearance-mm">Radial Clearance <span class="sym">s</span> <span class="unit-tag" data-unit-label="micro">µm</span></label>
+                                    <input type="number" id="clearance-mm" value="15" step="1" data-unit-type="micro" data-persist>
+                                </div>
+                            </div>
+                            <div style="margin-top:0.6rem;display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+                                <button type="button" id="apply-ref-geom-btn" class="action-btn small-btn">Apply ISO/TS 16281 Clause 6 Defaults</button>
+                                <span id="ref-geom-note" style="font-size:0.78rem;color:var(--text-muted);"></span>
+                            </div>
+                        </div>
+
+                        <div class="panel">
+                            <div class="panel-header">
+                                <span class="section-title">Point-Contact Stiffness &amp; Auxiliary Geometry</span>
+                                <span class="section-subtitle">ISO/TS 16281 Eqs. (10)–(14)</span>
+                            </div>
+                            <div class="results-grid" id="ball-stiffness-results"></div>
+                        </div>
+                    </div>
+
+                    <div class="panel" style="margin-top:0.75rem;">
+                        <div class="panel-header">
+                            <span class="section-title">Hertzian Point-Contact Parameters (Inner vs. Outer Raceway)</span>
+                            <span class="section-subtitle">ISO 76 Annex B / ISO 281 Annex B / ISO/TS 16281 Clause 4.2.1</span>
+                        </div>
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Parameter</th>
+                                    <th>Inner Raceway (i)</th>
+                                    <th>Outer Raceway (e)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="hertz-table-body"></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- Roller Bearing Internal Geometry & Profiling -->
+                <div id="contact-roller-section" class="hidden">
+                    <div class="grid-2">
+                        <div class="panel">
+                            <div class="panel-header">
+                                <span class="section-title">Roller Profile &amp; Lamina Discretization</span>
+                                <span class="section-subtitle">ISO/TS 16281 Clauses 5.2 &amp; 6</span>
+                            </div>
+                            <div class="grid-3">
+                                <div class="input-group">
+                                    <label for="roller-profile">Roller Profile <span class="sym">P(x<sub>k</sub>)</span></label>
+                                    <select id="roller-profile" data-persist>
+                                        <option value="log_crb">ISO/TS 16281 Log (CRB/NRB)</option>
+                                        <option value="log_trb">ISO/TS 16281 Log (TRB)</option>
+                                        <option value="spherical_crown">Spherical Crown (R<sub>p</sub> = 0.97 r<sub>e</sub>)</option>
+                                        <option value="custom_log">Custom Logarithmic Drop</option>
+                                    </select>
+                                </div>
+                                <div class="input-group">
+                                    <label for="lamina-ns">Laminae (Slices) <span class="sym">n<sub>s</sub></span></label>
+                                    <input type="number" id="lamina-ns" value="31" min="30" max="101" step="2" data-persist>
+                                </div>
+                                <div class="input-group" id="group-custom-drop">
+                                    <label for="custom-drop-um">End Drop <span class="unit-tag" data-unit-label="micro">µm</span></label>
+                                    <input type="number" id="custom-drop-um" value="10" min="0" step="1" data-unit-type="micro" data-persist>
+                                </div>
+                            </div>
+                            <div class="results-grid" style="margin-top:0.65rem;" id="roller-stiffness-results"></div>
+                        </div>
+
+                        <div class="panel">
+                            <div class="panel-header">
+                                <span class="section-title">Roller Profile Relief P(x<sub>k</sub>) &amp; Edge Stress Riser f[k]</span>
+                                <span class="section-subtitle">ISO/TS 16281 Eqs. (42)–(44), (60)</span>
+                            </div>
+                            <canvas id="roller-profile-canvas" class="chart-canvas"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- =============================================================== -->
+            <!-- TAB 3: LOAD RATINGS -->
+            <!-- =============================================================== -->
+            <section id="tab-ratings" class="tab-content">
+                <div class="kpi-strip" id="ratings-kpi-strip"></div>
+
+                <div class="grid-2">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Static Load Rating (ISO 76:2006 + A1:2017)</span>
+                            <span class="section-subtitle" id="iso76-formula-sub">—</span>
+                        </div>
+                        <div class="results-grid" id="iso76-results"></div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Dynamic Load Rating (ISO 281:2007 &amp; ISO/TR 1281-1:2021)</span>
+                            <span class="section-subtitle" id="iso281-formula-sub">—</span>
+                        </div>
+                        <div class="results-grid" id="iso281-results"></div>
+                    </div>
+                </div>
+
+                <div class="grid-2" style="margin-top:0.75rem;">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Fatigue Load Limit C<sub>u</sub> (ISO 281 Annex B / ISO/TR 1281-2)</span>
+                            <span class="section-subtitle">σ<sub>Hu</sub> = 1500 MPa Contact Stress Criterion</span>
+                        </div>
+                        <div class="results-grid" id="cu-results"></div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Single-Element &amp; Lamina Ratings (ISO/TS 16281 + Cor 1:2009)</span>
+                            <span class="section-subtitle" id="iso16281-formula-sub">—</span>
+                        </div>
+                        <div class="results-grid" id="iso16281-results"></div>
+                    </div>
+                </div>
+
+                <div class="panel" style="margin-top:0.75rem;">
+                    <div class="panel-header">
+                        <span class="section-title">Design &amp; Standard Validity Checks</span>
+                        <span class="section-subtitle">Groove Limits, Aspect Ratios, Fitment &amp; Discontinuities</span>
+                    </div>
+                    <ul class="warning-list" id="design-warnings-list"></ul>
+                </div>
+            </section>
+
+            <!-- =============================================================== -->
+            <!-- TAB 4: LOAD FACTORS & QUICK CHECK -->
+            <!-- =============================================================== -->
+            <section id="tab-factors" class="tab-content">
+                <div class="grid-2">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Static &amp; Dynamic Load Factors</span>
+                            <span class="section-subtitle">ISO 76 Tables 2–5 &amp; ISO 281 Tables 3, 5, 8, 11</span>
+                        </div>
+                        <div class="results-grid" id="factors-summary-results"></div>
+                        <div id="rel-load-table-wrap" class="hidden" style="margin-top:0.75rem;">
+                            <div style="font-size:0.8rem;font-weight:600;margin-bottom:0.35rem;color:var(--text-muted);">
+                                Load-Dependent Table 3 Factors vs. Relative Axial Load (<span id="rel-load-sym">f₀·Fₐ/C₀ᵣ</span>)
+                            </div>
+                            <table class="data-table">
+                                <thead>
+                                    <tr>
+                                        <th>Rel. Load</th>
+                                        <th>e</th>
+                                        <th>X (≤e)</th>
+                                        <th>Y (≤e)</th>
+                                        <th>X (&gt;e)</th>
+                                        <th>Y (&gt;e)</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="rel-load-table-body"></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Single-Bearing Quick Check</span>
+                            <span class="section-subtitle">Test (F<sub>r</sub>, F<sub>a</sub>, n) → P<sub>0</sub>, S<sub>0</sub>, P, L<sub>10</sub></span>
+                        </div>
+                        <div class="grid-3">
+                            <div class="input-group">
+                                <label for="quick-Fr">Radial Load <span class="sym">F<sub>r</sub></span> <span class="unit-tag" data-unit-label="force">N</span></label>
+                                <input type="number" id="quick-Fr" value="5000" min="0" step="100" data-unit-type="force" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="quick-Fa">Axial Load <span class="sym">F<sub>a</sub></span> <span class="unit-tag" data-unit-label="force">N</span></label>
+                                <input type="number" id="quick-Fa" value="1200" min="0" step="100" data-unit-type="force" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="quick-speed">Speed <span class="sym">n</span> <span class="unit-tag">rpm</span></label>
+                                <input type="number" id="quick-speed" value="1500" min="0" step="100" data-persist>
+                            </div>
+                        </div>
+                        <div class="results-grid" style="margin-top:0.65rem;" id="quick-check-results"></div>
+                        <div id="quick-check-warning" class="warning-item hidden" style="margin-top:0.55rem;"></div>
+
+                        <div id="rel-load-chart-wrap" class="hidden" style="margin-top:0.75rem;">
+                            <div style="font-size:0.8rem;font-weight:600;margin-bottom:0.3rem;color:var(--text-muted);">
+                                ISO 281 Table 3 Curve: e &amp; Y vs. Relative Axial Load
+                            </div>
+                            <canvas id="factors-chart-canvas" class="chart-canvas"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- =============================================================== -->
+            <!-- TAB 5: GRAPHICS (2D & 3D) -->
+            <!-- =============================================================== -->
+            <section id="tab-graphics" class="tab-content">
+                <div class="grid-2">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">2D Parametric Axial Cross-Section</span>
+                            <span class="section-subtitle">Envelope, Pitch Circle, Contact Angle α &amp; Grooves</span>
+                        </div>
+                        <canvas id="bearing-2d-canvas" class="viewport-canvas"></canvas>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">3D Interactive Bearing Model</span>
+                            <div style="display:flex;gap:0.4rem;align-items:center;">
+                                <label style="font-size:0.78rem;display:flex;align-items:center;gap:0.25rem;cursor:pointer;">
+                                    <input type="checkbox" id="toggle-3d-cutaway" checked> Cutaway
+                                </label>
+                                <label style="font-size:0.78rem;display:flex;align-items:center;gap:0.25rem;cursor:pointer;">
+                                    <input type="checkbox" id="toggle-3d-spin"> Spin
+                                </label>
+                                <button type="button" id="reset-3d-cam-btn" class="action-btn small-btn">Reset View</button>
+                                <button type="button" id="export-step-3d-btn" class="primary-btn small-btn"
+                                    title="Export 3D watertight ISO 10303-21 (AP214) CAD assembly (.step)">Export .STEP</button>
+                            </div>
+                        </div>
+                        <div id="bearing-3d-container" class="viewport-canvas"></div>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <!-- ABOUT MODAL -->
+    <div id="about-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="about-title">
+        <div class="modal-card">
+            <div class="panel-header" style="margin-bottom:0.65rem;">
+                <span id="about-title" class="section-title">About — Rolling Bearing Design &amp; Rating</span>
+                <button type="button" id="close-about-btn" class="action-btn small-btn">Close</button>
+            </div>
+            <p style="font-size:0.86rem;line-height:1.5;margin-bottom:0.6rem;">
+                Calculates intrinsic static, dynamic, fatigue, and single-element rolling bearing load ratings directly from internal geometry in accordance with:
+            </p>
+            <ul style="font-size:0.84rem;line-height:1.55;margin-left:1.2rem;margin-bottom:0.7rem;">
+                <li><strong>ISO 76:2006 + A1:2017</strong> — Basic static load ratings (<em>C<sub>0r</sub>, C<sub>0a</sub></em>), exact analytical Hertzian <em>f<sub>0</sub></em> &amp; Table 1, static factors <em>X<sub>0</sub>, Y<sub>0</sub></em>, and safety factor <em>S<sub>0</sub></em>.</li>
+                <li><strong>ISO 281:2007</strong> — Basic dynamic load ratings (<em>C<sub>r</sub>, C<sub>a</sub></em>), <em>b<sub>m</sub></em>, <em>f<sub>c</sub></em> tables, Annex B fatigue load limit (<em>C<sub>u</sub></em>), dynamic factors <em>e, X, Y</em>, and basic life <em>L<sub>10</sub></em>.</li>
+                <li><strong>ISO/TR 1281-1:2021 &amp; 1281-2:2008</strong> — Closed-form Lundberg-Palmgren <em>f<sub>c</sub></em> supporting non-standard groove conformities (<em>r<sub>i</sub>/D<sub>w</sub>, r<sub>e</sub>/D<sub>w</sub></em>) and size-reduction basis for <em>C<sub>u</sub></em>.</li>
+                <li><strong>ISO/TS 16281:2008 + Cor 1:2009</strong> — Clause 6 reference geometries, Hertzian stiffness (<em>c<sub>P</sub>, c<sub>L</sub>, c<sub>s</sub></em>), logarithmic roller profiles <em>P(x<sub>k</sub>)</em>, and single-element/lamina ratings (<em>Q<sub>ci</sub>, Q<sub>ce</sub>, q<sub>ci</sub>, q<sub>ce</sub></em>).</li>
+            </ul>
+            <p style="font-size:0.82rem;color:var(--text-muted);">
+                Exported <code>.csv</code> files store all inputs and computed intrinsic ratings in canonical SI Metric units so they can be imported directly into a multi-bearing shaft/system life calculator.
+            </p>
+        </div>
+    </div>
+
+    <!-- Scripts -->
+    <script src="three.min.js"></script>
+    <script src="OrbitControls.js"></script>
+    <script src="js/units.js"></script>
+    <script src="js/hertz.js"></script>
+    <script src="js/ISO-76.js"></script>
+    <script src="js/ISO-281.js"></script>
+    <script src="js/ISO-TR-1281.js"></script>
+    <script src="js/ISO-TS-16281.js"></script>
+    <script src="js/presets.js"></script>
+    <script src="js/graphics2D.js"></script>
+    <script src="js/graphics3D.js"></script>
+    <script src="js/step-export.js"></script>
+    <script src="js/import-export.js"></script>
+    <script src="js/report.js"></script>
+    <!-- Rolling Bearings Catalog Modal (Standard ISO/DIN/ABMA + Custom Catalog) -->
+    <div id="std-brg-modal" class="std-modal-backdrop hidden">
+        <div class="std-modal-dialog" role="dialog" aria-modal="true">
+            <div class="std-modal-head">
+                <div>
+                    <strong>Rolling Bearings Catalog</strong>
+                    <span class="std-modal-sub" id="std-modal-sub">Standard boundary dimensions (ISO / DIN / ABMA) &amp; your Custom Catalog · Double-click or click Select</span>
+                </div>
+                <button type="button" id="std-brg-close" class="action-btn small-btn">✕ Close</button>
+            </div>
+            <div class="std-tab-bar" role="tablist">
+                <button type="button" class="std-tab-btn active" id="std-tab-standard" data-cat-tab="standard" role="tab" aria-selected="true">
+                    Standard (ISO / DIN / ABMA)
+                </button>
+                <button type="button" class="std-tab-btn" id="std-tab-custom" data-cat-tab="custom" role="tab" aria-selected="false">
+                    Custom Catalog (<span id="std-custom-count">0</span>)
+                </button>
+                <div class="std-custom-actions hidden" id="std-custom-actions">
+                    <span id="std-storage-mode" class="std-storage-pill"></span>
+                    <button type="button" id="std-modal-import-btn" class="action-btn small-btn">Import custom-bearings.json</button>
+                    <button type="button" id="std-modal-export-btn" class="action-btn small-btn">Export custom-bearings.json</button>
+                </div>
+            </div>
+            <div class="std-filter-bar">
+                <label class="std-flt-wide">Category
+                    <select id="std-flt-cat"></select>
+                </label>
+                <label class="std-flt-med">Designation Search
+                    <input type="text" id="std-flt-search" placeholder="e.g. 6208, 30210, NU 210">
+                </label>
+                <label>d min (mm)<input type="number" id="std-flt-dmin" step="1" min="0" placeholder="Any"></label>
+                <label>d max (mm)<input type="number" id="std-flt-dmax" step="1" min="0" placeholder="Any"></label>
+                <label>D min (mm)<input type="number" id="std-flt-Dmin" step="1" min="0" placeholder="Any"></label>
+                <label>D max (mm)<input type="number" id="std-flt-Dmax" step="1" min="0" placeholder="Any"></label>
+                <label>B min (mm)<input type="number" id="std-flt-Bmin" step="1" min="0" placeholder="Any"></label>
+                <label>B max (mm)<input type="number" id="std-flt-Bmax" step="1" min="0" placeholder="Any"></label>
+                <button type="button" id="std-flt-clear" class="action-btn small-btn" style="align-self:end;">Clear</button>
+            </div>
+            <div class="std-modal-status"><span id="std-brg-count">Ready</span></div>
+            <div class="std-table-scroll">
+                <table class="data-table std-brg-table">
+                    <thead>
+                        <tr>
+                            <th>Designation</th>
+                            <th>Type</th>
+                            <th>d (mm)</th>
+                            <th>D (mm)</th>
+                            <th>B / T / H (mm)</th>
+                            <th>Nominal α</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody id="std-brg-tbody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/main.js"></script>
+    <script src="js/standard-bearings.js"></script>
+    <script src="../gearbox-bridge.js" data-gbx-calc="bearing"></script>
+</body>
+
+</html>

@@ -1,0 +1,1358 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bevel &amp; Hypoid Gear Design</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+    <div class="container">
+        <!-- TOP CONTROL BAR -->
+        <div class="top-controls-card">
+            <div class="top-controls-row">
+                <div id="csv-drop-zone" class="drop-zone"
+                    title="Drop a bevel gear .json (or legacy .csv) project file or click to browse">
+                    <span class="drop-zone-text">Drop Project <strong>.json</strong> (or .csv) here or click to load</span>
+                    <input type="file" id="csv-file-input" accept=".json,.csv" class="hidden">
+                </div>
+
+                <div class="controls-actions">
+                    <div class="unit-toggle-group" role="group" aria-label="Unit System">
+                        <button type="button" class="unit-toggle-btn active" data-unit="metric">Metric (SI)</button>
+                        <button type="button" class="unit-toggle-btn" data-unit="us">US Customary</button>
+                    </div>
+                    <button type="button" id="export-csv-btn" class="action-btn">Export JSON</button>
+                    <button type="button" id="calc-all-btn" class="primary-btn">Calculate All</button>
+                    <button type="button" id="report-btn" class="action-btn">Report (PDF)</button>
+                </div>
+            </div>
+
+            <div class="preset-bar">
+                <label class="preset-label" for="preset-select">Load Standard Preset:</label>
+                <select id="preset-select" class="preset-select" aria-label="Load Standard Preset">
+                    <option value="">— Select a Preset —</option>
+                    <option value="isoF2">ISO 23509:2016 F.2 — Spiral Bevel (Method 0)</option>
+                    <option value="straightBevel">Straight Bevel — 90°, z=16/40 (Method 0)</option>
+                    <option value="isoF3">ISO 23509:2016 F.3 — Gleason Hypoid (Method 1)</option>
+                    <option value="isoF4">ISO 23509:2016 F.4 — Oerlikon Hypoid (Method 2)</option>
+                    <option value="isoF5">ISO 23509:2016 F.5 — Klingelnberg Hypoid (Method 3)</option>
+                </select>
+                <span class="preset-divider" aria-hidden="true"></span>
+                <button type="button" id="open-prelim-sizing-btn" class="action-btn small-btn"
+                    title="Estimate macrogeometry (de2, b2, z1, z2) per ISO 23509:2016 Annex B">Preliminary
+                    Sizing…</button>
+                <button type="button" id="open-about-btn" class="action-btn small-btn"
+                    title="About this calculator and referenced standards">About</button>
+                <div class="header-meta-row" style="margin-top:0;margin-left:auto;">
+                    <span id="header-warning-pill" class="status-pill ok" title="Click to view design checks">✓
+                        Ready</span>
+                    <span id="header-summary-pill" class="status-pill" style="cursor:default;">Method 0 • Spiral
+                        Bevel</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- MAIN WORKSPACE CARD -->
+        <div class="calculator-card">
+            <nav class="tabs" role="tablist">
+                <button type="button" class="tab-btn active" data-tab="tab-basic">1. Basic Data</button>
+                <button type="button" class="tab-btn" data-tab="tab-proportions">2. Tooth Proportions</button>
+                <button type="button" class="tab-btn" data-tab="tab-tolerances">3. Tolerances &amp; Design</button>
+                <button type="button" class="tab-btn" data-tab="tab-rating">4. Rating &amp; Efficiency</button>
+                <button type="button" class="tab-btn" data-tab="tab-manufacturing">5. Manufacturing &amp;
+                    Inspection</button>
+                <button type="button" class="tab-btn" data-tab="tab-graphics">6. Graphics (2D &amp; 3D)</button>
+            </nav>
+
+            <!-- =============================================================== -->
+            <!-- TAB 1: BASIC DATA -->
+            <!-- =============================================================== -->
+            <section id="tab-basic" class="tab-content active">
+                <div class="grid-2">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Project &amp; Bevel Configuration</span>
+                            <span class="section-subtitle">ISO 23509:2016 Clause 6</span>
+                        </div>
+                        <div class="grid-2">
+                            <div class="input-group">
+                                <label for="project-name">Project Name</label>
+                                <input type="text" id="project-name" value="ISO 23509:2016 F.2 Spiral Bevel"
+                                    data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="gear-type">Gear Type</label>
+                                <select id="gear-type" data-persist>
+                                    <option value="straight">Straight Bevel</option>
+                                    <option value="zerol">Zerol Bevel (βm = 0°, curved)</option>
+                                    <option value="spiral" selected>Spiral Bevel</option>
+                                    <option value="hypoid">Hypoid Gear</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="calc-method">ISO 23509:2016 Pitch Cone Method</label>
+                                <select id="calc-method" data-persist>
+                                    <option value="0" selected>Method 0 — Non-offset Bevel (a = 0)</option>
+                                    <option value="1">Method 1 — Gleason Hypoid</option>
+                                    <option value="2">Method 2 — Oerlikon Hypoid (Face Hobbing)</option>
+                                    <option value="3">Method 3 — Klingelnberg Hypoid (Face Hobbing)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="cut-process">Cutting Process</label>
+                                <select id="cut-process" data-persist>
+                                    <option value="face_milling" selected>Face Milling (Circular Arc)</option>
+                                    <option value="face_hobbing">Face Hobbing (Epicycloid)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="pinion-hand">Pinion Spiral Hand</label>
+                                <select id="pinion-hand" data-persist>
+                                    <option value="LH" selected>Left-Hand (Wheel RH)</option>
+                                    <option value="RH">Right-Hand (Wheel LH)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="wheel-non-gen">Wheel Generation</label>
+                                <select id="wheel-non-gen" data-persist>
+                                    <option value="false" selected>Generated Wheel</option>
+                                    <option value="true">Non-Generated (Formate / Helixform)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Primary Geometry Inputs</span>
+                            <span class="section-subtitle">ISO 23509:2016 Table 2 Initial Data</span>
+                        </div>
+                        <div class="grid-3">
+                            <div class="input-group">
+                                <label for="z1">Pinion Teeth <span class="sym">z₁</span></label>
+                                <input type="number" id="z1" value="14" min="5" max="200" step="1" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="z2">Wheel Teeth <span class="sym">z₂</span></label>
+                                <input type="number" id="z2" value="39" min="5" max="400" step="1" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="sigma">Shaft Angle <span class="sym">Σ</span> <span
+                                        class="unit-tag">deg</span></label>
+                                <input type="number" id="sigma" value="90" min="10" max="170" step="0.5" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="hypoid-a">Hypoid Offset <span class="sym">a</span> <span class="unit-tag"
+                                        data-unit-label="length">mm</span></label>
+                                <input type="number" id="hypoid-a" value="0" step="0.5" data-unit-type="length"
+                                    data-persist>
+                            </div>
+                            <div class="input-group" id="group-de2">
+                                <label for="de2">Wheel Outer Pitch Dia <span class="sym">dₑ₂</span> <span
+                                        class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="de2" value="176.893" min="5" step="0.1" data-unit-type="length"
+                                    data-persist>
+                            </div>
+                            <div class="input-group hidden" id="group-dm2">
+                                <label for="dm2">Wheel Mean Pitch Dia <span class="sym">dₘ₂</span> <span
+                                        class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="dm2" value="146.7" min="5" step="0.1" data-unit-type="length"
+                                    data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="b2">Wheel Face Width <span class="sym">b₂</span> <span class="unit-tag"
+                                        data-unit-label="length">mm</span></label>
+                                <input type="number" id="b2" value="25.4" min="1" step="0.5" data-unit-type="length"
+                                    data-persist>
+                            </div>
+                            <div class="input-group" id="group-beta-m2">
+                                <label for="beta-m2">Wheel Mean Spiral <span class="sym">βₘ₂</span> <span
+                                        class="unit-tag">deg</span></label>
+                                <input type="number" id="beta-m2" value="35" min="0" max="55" step="0.5" data-persist>
+                            </div>
+                            <div class="input-group hidden" id="group-beta-m1">
+                                <label for="beta-m1">Pinion Mean Spiral <span class="sym">βₘ₁</span> <span
+                                        class="unit-tag">deg</span></label>
+                                <input type="number" id="beta-m1" value="50" min="0" max="60" step="0.5" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="rc0">Cutter Radius <span class="sym">r꜀₀</span> <span class="unit-tag"
+                                        data-unit-label="length">mm</span></label>
+                                <input type="number" id="rc0" value="114.3" min="5" step="0.5" data-unit-type="length"
+                                    data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="z0">Blade Groups <span class="sym">z₀</span></label>
+                                <input type="number" id="z0" value="0" min="0" max="30" step="1" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="cutter-preset">ISO 23509:2016 Annex E (Table E.1) Cutter Preset</label>
+                                <select id="cutter-preset">
+                                    <option value="">— Select standard cutter —</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">Blank &amp; Bore Geometry (2D/3D &amp; Checks)</span>
+                        <span class="section-subtitle">ISO/TR 22849:2011 Cl. 4 — Pinion &amp; Wheel Mounting
+                            Flanges</span>
+                    </div>
+                    <div class="grid-2">
+                        <div class="panel" style="background: var(--card-bg);">
+                            <div class="panel-header" style="margin-bottom:0.65rem;padding-bottom:0.35rem;">
+                                <span class="section-title" style="font-size:0.92rem;">Pinion (1) Blank</span>
+                                <label class="checkbox-row" style="font-size:0.82rem;">
+                                    <input type="checkbox" id="cb-enable-1" data-persist>
+                                    <span>Counterbored Flange</span>
+                                </label>
+                            </div>
+                            <div class="grid-3">
+                                <div class="input-group">
+                                    <label for="bore1">Bore Dia <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="bore1" value="" min="0" step="1" placeholder="Auto"
+                                        data-unit-type="length" data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="backing1">Backing <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="backing1" value="15" min="2" step="1"
+                                        data-unit-type="length" data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="cb-dia-1">Counterbore Dia <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="cb-dia-1" value="" min="0" step="1" placeholder="Auto"
+                                        data-unit-type="length" data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="flange-thick-1">Flange Thick <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="flange-thick-1" value="" min="1" step="1"
+                                        placeholder="Auto" data-unit-type="length" data-persist>
+                                    <span class="field-hint"
+                                        title="Axial distance from the back face to the parallel toe plane">Max: <strong
+                                            id="flange-max-1">--</strong></span>
+                                </div>
+                                <div class="input-group">
+                                    <label for="num-holes-1">Mounting Holes</label>
+                                    <input type="number" id="num-holes-1" value="0" min="0" max="24" step="1"
+                                        data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="bcd-1">Bolt Circle <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="bcd-1" value="" min="0" step="1" placeholder="Auto"
+                                        data-unit-type="length" data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="hole-dia-1">Hole Dia <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="hole-dia-1" value="" min="0" step="0.5" placeholder="Auto"
+                                        data-unit-type="length" data-persist>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="panel" style="background: var(--card-bg);">
+                            <div class="panel-header" style="margin-bottom:0.65rem;padding-bottom:0.35rem;">
+                                <span class="section-title" style="font-size:0.92rem;">Wheel (2) Blank</span>
+                                <label class="checkbox-row" style="font-size:0.82rem;">
+                                    <input type="checkbox" id="cb-enable-2" checked data-persist>
+                                    <span>Counterbored Flange</span>
+                                </label>
+                            </div>
+                            <div class="grid-3">
+                                <div class="input-group">
+                                    <label for="bore2">Bore Dia <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="bore2" value="" min="0" step="1" placeholder="Auto"
+                                        data-unit-type="length" data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="backing2">Backing <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="backing2" value="22" min="2" step="1"
+                                        data-unit-type="length" data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="cb-dia-2">Counterbore Dia <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="cb-dia-2" value="" min="0" step="1" placeholder="Auto"
+                                        data-unit-type="length" data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="flange-thick-2">Flange Thick <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="flange-thick-2" value="" min="1" step="1"
+                                        placeholder="Auto" data-unit-type="length" data-persist>
+                                    <span class="field-hint"
+                                        title="Axial distance from the back face to the parallel toe plane">Max: <strong
+                                            id="flange-max-2">--</strong></span>
+                                </div>
+                                <div class="input-group">
+                                    <label for="num-holes-2">Mounting Holes</label>
+                                    <input type="number" id="num-holes-2" value="6" min="0" max="24" step="1"
+                                        data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="bcd-2">Bolt Circle <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="bcd-2" value="" min="0" step="1" placeholder="Auto"
+                                        data-unit-type="length" data-persist>
+                                </div>
+                                <div class="input-group">
+                                    <label for="hole-dia-2">Hole Dia <span class="unit-tag"
+                                            data-unit-label="length">mm</span></label>
+                                    <input type="number" id="hole-dia-2" value="" min="0" step="0.5" placeholder="Auto"
+                                        data-unit-type="length" data-persist>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- KPI & Pitch Cone Summary -->
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">Calculated Pitch Cone &amp; Basic Macrogeometry</span>
+                        <span id="solver-status" class="section-subtitle"></span>
+                    </div>
+                    <div id="basic-kpi-strip" class="kpi-strip" style="margin-bottom:1rem;"></div>
+                    <div class="data-table-wrap">
+                        <table class="data-table" id="basic-summary-table">
+                            <thead>
+                                <tr>
+                                    <th>Parameter</th>
+                                    <th>Symbol</th>
+                                    <th class="num">Pinion (1)</th>
+                                    <th class="num">Wheel (2)</th>
+                                </tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+            <!-- =============================================================== -->
+            <!-- TAB 2: TOOTH PROPORTIONS -->
+            <!-- =============================================================== -->
+            <section id="tab-proportions" class="tab-content">
+                <div class="grid-2">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Tooth Proportion Inputs (Data Type I / II)</span>
+                            <div style="display:flex;gap:0.4rem;">
+                                <button type="button" id="apply-annex-c-btn" class="action-btn small-btn">Apply ISO
+                                    23509:2016 Annex C
+                                    Defaults</button>
+                            </div>
+                        </div>
+                        <div class="grid-3">
+                            <div class="input-group">
+                                <label for="data-type">Input Data Type (ISO 23509:2016 Table 4)</label>
+                                <select id="data-type" data-persist>
+                                    <option value="I">Type I — ISO / European (xhm1, khap, khfp, xsmn)</option>
+                                    <option value="II" selected>Type II — AGMA (cham, kd, kc, kt)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="alpha-dD">Drive Pressure Angle <span class="sym">αdD</span> <span
+                                        class="unit-tag">deg</span></label>
+                                <input type="number" id="alpha-dD" value="20" min="14" max="30" step="0.5" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="alpha-dC">Coast Pressure Angle <span class="sym">αdC</span> <span
+                                        class="unit-tag">deg</span></label>
+                                <input type="number" id="alpha-dC" value="20" min="14" max="30" step="0.5" data-persist>
+                            </div>
+                        </div>
+
+                        <!-- Type I Inputs -->
+                        <div id="type-i-inputs" class="grid-4 hidden" style="margin-top:0.85rem;">
+                            <div class="input-group">
+                                <label for="xhm1">Profile Shift <span class="sym">xₕₘ₁</span></label>
+                                <input type="number" id="xhm1" value="0.50526" step="0.01" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="khap">Addendum Factor <span class="sym">kₕₐₚ</span></label>
+                                <input type="number" id="khap" value="1.0" step="0.05" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="khfp">Dedendum Factor <span class="sym">kₕ𝒻ₚ</span></label>
+                                <input type="number" id="khfp" value="1.25" step="0.05" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="xsmn">Thickness Mod. <span class="sym">xₛₘₙ</span></label>
+                                <input type="number" id="xsmn" value="0.04575" step="0.005" data-persist>
+                            </div>
+                        </div>
+
+                        <!-- Type II Inputs -->
+                        <div id="type-ii-inputs" class="grid-4" style="margin-top:0.85rem;">
+                            <div class="input-group">
+                                <label for="cham">Mean Add. Factor <span class="sym">cₕₐₘ</span></label>
+                                <input type="number" id="cham" value="0.24737" step="0.01" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="kd">Depth Factor <span class="sym">k_d</span></label>
+                                <input type="number" id="kd" value="2.0" step="0.05" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="kc">Clearance Factor <span class="sym">k_c</span></label>
+                                <input type="number" id="kc" value="0.125" step="0.005" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="kt">Thickness Factor <span class="sym">k_t</span></label>
+                                <input type="number" id="kt" value="0.0915" step="0.005" data-persist>
+                            </div>
+                        </div>
+
+                        <div class="grid-3" style="margin-top:0.85rem;">
+                            <div class="input-group">
+                                <label for="falim">Limit Angle Factor <span class="sym">f_αlim</span></label>
+                                <select id="falim" data-persist>
+                                    <option value="0" selected>0 (Unadjusted / Standard)</option>
+                                    <option value="1">1 (Full Hypoid Compensation)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="backlash-mode">Backlash Specification</label>
+                                <select id="backlash-mode" data-persist>
+                                    <option value="jen" selected>Outer Normal (jₑₙ)</option>
+                                    <option value="jet2">Outer Transverse (jₑₜ₂)</option>
+                                    <option value="jmn">Mean Normal (jₘₙ)</option>
+                                    <option value="jmt2">Mean Transverse (jₘₜ₂)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="backlash-val">Backlash Value <span class="unit-tag"
+                                        data-unit-label="length">mm</span></label>
+                                <input type="number" id="backlash-val" value="0.127" min="0" step="0.01"
+                                    data-unit-type="length" data-persist>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Depthwise Taper &amp; Undercut Check</span>
+                            <span class="section-subtitle">ISO 23509:2016 Annex C (Tables C.4–C.5) &amp; Clause 8</span>
+                        </div>
+                        <div class="grid-3">
+                            <div class="input-group">
+                                <label for="taper-type">Depth Taper Type</label>
+                                <select id="taper-type" data-persist>
+                                    <option value="standard">Standard Taper</option>
+                                    <option value="uniform">Uniform Depth (θ = 0°)</option>
+                                    <option value="constant_slot">Constant Slot Width</option>
+                                    <option value="modified_slot">Modified Slot Width</option>
+                                    <option value="custom" selected>Custom θa2 / θf2</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="theta-a2">Wheel Add. Angle <span class="sym">θₐ₂</span> <span
+                                        class="unit-tag">deg</span></label>
+                                <input type="number" id="theta-a2" value="2.1342" step="0.1" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="theta-f2">Wheel Ded. Angle <span class="sym">θ𝒻₂</span> <span
+                                        class="unit-tag">deg</span></label>
+                                <input type="number" id="theta-f2" value="6.4934" step="0.1" data-persist>
+                            </div>
+                        </div>
+                        <div class="data-table-wrap" style="margin-top:0.9rem;">
+                            <table class="data-table" id="undercut-table">
+                                <thead>
+                                    <tr>
+                                        <th>Checkpoint</th>
+                                        <th class="num">Pinion xₕₘ,min</th>
+                                        <th class="num">Pinion Status</th>
+                                        <th class="num">Wheel xₕₘ,max</th>
+                                        <th class="num">Wheel Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">Root Fillet &amp; Tip-to-Root Interference Analysis</span>
+                        <div style="display:flex;gap:0.45rem;align-items:center;flex-wrap:wrap;">
+                            <span class="section-subtitle">Stadtfeld / Gleason Dimension Sheet &amp; ISO 10300-3:2014
+                                ρₐ₀</span>
+                            <button type="button" id="apply-rec-fillet-btn" class="action-btn small-btn">Apply Safe Max
+                                ρₐ₀</button>
+                        </div>
+                    </div>
+                    <div class="grid-3" style="margin-bottom:0.9rem;">
+                        <div class="input-group">
+                            <label for="rho-a01">Pinion Cutter Edge Radius <span class="sym">ρₐ₀₁</span> <span
+                                    class="unit-tag" data-unit-label="length">mm</span></label>
+                            <input type="number" id="rho-a01" value="" min="0.05" step="0.05"
+                                placeholder="Auto: 0.25 × mmn" data-unit-type="length" data-persist>
+                        </div>
+                        <div class="input-group">
+                            <label for="rho-a02">Wheel Cutter Edge Radius <span class="sym">ρₐ₀₂</span> <span
+                                    class="unit-tag" data-unit-label="length">mm</span></label>
+                            <input type="number" id="rho-a02" value="" min="0.05" step="0.05"
+                                placeholder="Auto: 0.25 × mmn" data-unit-type="length" data-persist>
+                        </div>
+                        <div class="input-group" style="justify-content:flex-end;">
+                            <span class="section-subtitle" id="fillet-hint-text">Used directly in ISO 10300-3:2014 (B1
+                                &amp;
+                                B2) root stress, 2D mesh, and 3D models.</span>
+                        </div>
+                    </div>
+                    <div class="data-table-wrap">
+                        <table class="data-table" id="root-fillet-table">
+                            <thead>
+                                <tr>
+                                    <th>Root Fillet &amp; Interference Parameter</th>
+                                    <th>Symbol / Rule</th>
+                                    <th class="num">Pinion (1)</th>
+                                    <th class="num">Wheel (2)</th>
+                                </tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">Complete ISO 23509:2016 Clause 7 Dimensions</span>
+                        <span class="section-subtitle">Angles, Depths, Thicknesses, Chordal Caliper &amp; Blank
+                            Dimensions</span>
+                    </div>
+                    <div class="data-table-wrap">
+                        <table class="data-table" id="clause7-table">
+                            <thead>
+                                <tr>
+                                    <th>Parameter</th>
+                                    <th>Symbol</th>
+                                    <th class="num">Pinion (1)</th>
+                                    <th class="num">Wheel (2)</th>
+                                </tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+            <!-- =============================================================== -->
+            <!-- TAB 3: TOLERANCES & DESIGN -->
+            <!-- =============================================================== -->
+            <section id="tab-tolerances" class="tab-content">
+                <div class="grid-2">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">ISO 17485:2006 Accuracy Inputs</span>
+                            <span class="section-subtitle">ISO 17485:2006 Grades 2–11 &amp; Annex C</span>
+                        </div>
+                        <div class="grid-3">
+                            <div class="input-group">
+                                <label for="iso-grade-1">Pinion Accuracy Grade</label>
+                                <select id="iso-grade-1" data-persist>
+                                    <option value="2">Grade 2</option>
+                                    <option value="3">Grade 3</option>
+                                    <option value="4">Grade 4</option>
+                                    <option value="5">Grade 5</option>
+                                    <option value="6" selected>Grade 6</option>
+                                    <option value="7">Grade 7</option>
+                                    <option value="8">Grade 8</option>
+                                    <option value="9">Grade 9</option>
+                                    <option value="10">Grade 10</option>
+                                    <option value="11">Grade 11</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="iso-grade-2">Wheel Accuracy Grade</label>
+                                <select id="iso-grade-2" data-persist>
+                                    <option value="2">Grade 2</option>
+                                    <option value="3">Grade 3</option>
+                                    <option value="4">Grade 4</option>
+                                    <option value="5">Grade 5</option>
+                                    <option value="6" selected>Grade 6</option>
+                                    <option value="7">Grade 7</option>
+                                    <option value="8">Grade 8</option>
+                                    <option value="9">Grade 9</option>
+                                    <option value="10">Grade 10</option>
+                                    <option value="11">Grade 11</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="iso17485-app">Composite App. Class (ISO 17485:2006 Annex B)</label>
+                                <select id="iso17485-app" data-persist>
+                                    <option value="passenger_car">Passenger Car (q = 0.05)</option>
+                                    <option value="truck">Truck (q = 1.00)</option>
+                                    <option value="industrial" selected>Industrial (q = 2.25)</option>
+                                    <option value="aircraft">Aircraft (q = 2.00)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="data-table-wrap" style="margin-top:0.9rem;">
+                            <table class="data-table" id="iso17485-table">
+                                <thead>
+                                    <tr>
+                                        <th>Tolerance Parameter</th>
+                                        <th>Symbol</th>
+                                        <th class="num">Pinion</th>
+                                        <th class="num">Wheel</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">ISO/TR 22849:2011 Blank, Backlash &amp; Shimming</span>
+                            <span class="section-subtitle">ISO/TR 22849:2011 Clauses 4 &amp; 5</span>
+                        </div>
+                        <div class="grid-2" style="margin-bottom:0.85rem;">
+                            <div class="input-group">
+                                <label for="shim-delta-j">Desired Backlash Change <span class="sym">Δj</span> <span
+                                        class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="shim-delta-j" value="0.05" step="0.01" data-unit-type="length"
+                                    data-persist>
+                            </div>
+                            <div class="input-group" style="justify-content:flex-end;">
+                                <button type="button" id="apply-rec-backlash-btn" class="action-btn small-btn">Apply
+                                    Suggested Mid Backlash</button>
+                            </div>
+                        </div>
+                        <div class="data-table-wrap">
+                            <table class="data-table" id="iso22849-design-table">
+                                <thead>
+                                    <tr>
+                                        <th>Design Recommendation</th>
+                                        <th class="num">Value</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">Live Standards Validation &amp; Design Warnings</span>
+                        <span class="section-subtitle">ISO 23509:2016 • ISO 10300:2014 • ISO 17485:2006 • ISO/TR
+                            22849:2011</span>
+                    </div>
+                    <div id="design-warnings-list" class="warning-list"></div>
+                </div>
+            </section>
+
+            <!-- =============================================================== -->
+            <!-- TAB 4: RATING & EFFICIENCY -->
+            <!-- =============================================================== -->
+            <section id="tab-rating" class="tab-content">
+                <div class="grid-2">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Materials (ISO 6336-5:2016)</span>
+                            <span class="section-subtitle">Pinion &amp; Wheel</span>
+                        </div>
+                        <div class="grid-2">
+                            <div class="input-group">
+                                <label for="mat1-id">Pinion Material</label>
+                                <select id="mat1-id" data-persist></select>
+                            </div>
+                            <div class="input-group">
+                                <label for="mat2-id">Wheel Material</label>
+                                <select id="mat2-id" data-persist></select>
+                            </div>
+                            <div class="input-group">
+                                <label for="mat1-qual">Pinion Quality</label>
+                                <select id="mat1-qual" data-persist>
+                                    <option value="ML">ML</option>
+                                    <option value="MQ" selected>MQ</option>
+                                    <option value="ME">ME</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="mat2-qual">Wheel Quality</label>
+                                <select id="mat2-qual" data-persist>
+                                    <option value="ML">ML</option>
+                                    <option value="MQ" selected>MQ</option>
+                                    <option value="ME">ME</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="mat1-hard">Pinion Hardness <span id="mat1-hard-unit"
+                                        class="unit-tag">HV</span></label>
+                                <input type="number" id="mat1-hard" value="700" min="100" max="950" step="10"
+                                    data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="mat2-hard">Wheel Hardness <span id="mat2-hard-unit"
+                                        class="unit-tag">HV</span></label>
+                                <input type="number" id="mat2-hard" value="700" min="100" max="950" step="10"
+                                    data-persist>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Operating Conditions &amp; ISO 10300:2014 Options</span>
+                            <span class="section-subtitle">Speed, Load, Mounting &amp; Lube</span>
+                        </div>
+                        <div class="grid-3">
+                            <div class="input-group">
+                                <label for="pinion-rpm">Pinion Speed <span class="sym">n₁</span> <span
+                                        class="unit-tag">rpm</span></label>
+                                <input type="number" id="pinion-rpm" value="1500" min="1" step="50" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="pinion-torque">Pinion Torque <span class="sym">T₁</span> <span
+                                        class="unit-tag" data-unit-label="torque">Nm</span></label>
+                                <input type="number" id="pinion-torque" value="250" min="0.1" step="10"
+                                    data-unit-type="torque" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="life-hours">Required Life <span class="sym">Lₕ</span> <span
+                                        class="unit-tag">h</span></label>
+                                <input type="number" id="life-hours" value="10000" min="1" step="500" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="ka-driving">Driving Char. (K_A)</label>
+                                <select id="ka-driving" data-persist>
+                                    <option value="uniform" selected>Uniform</option>
+                                    <option value="light">Light Shocks</option>
+                                    <option value="medium">Medium Shocks</option>
+                                    <option value="heavy">Heavy Shocks</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="ka-driven">Driven Char. (K_A)</label>
+                                <select id="ka-driven" data-persist>
+                                    <option value="uniform" selected>Uniform</option>
+                                    <option value="light">Light Shocks</option>
+                                    <option value="medium">Medium Shocks</option>
+                                    <option value="heavy">Heavy Shocks</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="loaded-flank">Loaded Flank</label>
+                                <select id="loaded-flank" data-persist>
+                                    <option value="drive" selected>Drive Side (Pinion Concave)</option>
+                                    <option value="coast">Coast Side (Pinion Convex)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="mounting-type">Mounting (ISO 10300-1:2014 Table 4)</label>
+                                <select id="mounting-type" data-persist>
+                                    <option value="none">Both Straddle (Neither Cantilever)</option>
+                                    <option value="one" selected>One Straddle / One Cantilever</option>
+                                    <option value="both">Both Cantilever (Overhung)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="contact-check">Contact Pattern Check</label>
+                                <select id="contact-check" data-persist>
+                                    <option value="full_load_each">Each Set Under Full Load</option>
+                                    <option value="light_test_each" selected>Each Set Under Light Test Load</option>
+                                    <option value="sample_full">Sample Set Estimated for Full Load</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="rating-view-mode">ISO 10300:2014 Method Display</label>
+                                <select id="rating-view-mode" data-persist>
+                                    <option value="both" selected>Side-by-Side (Method B1 vs B2)</option>
+                                    <option value="B1">Method B1 Only (ISO Parallelogram)</option>
+                                    <option value="B2">Method B2 Only (AGMA Ellipse/Lewis)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="oil-nu40">Oil Viscosity <span class="sym">ν₄₀</span> <span
+                                        class="unit-tag">cSt</span></label>
+                                <input type="number" id="oil-nu40" value="150" min="10" max="1500" step="10"
+                                    data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="flank-rz">Flank Roughness <span class="sym">R_z</span> <span
+                                        class="unit-tag">µm</span></label>
+                                <input type="number" id="flank-rz" value="3.2" min="0.2" max="25" step="0.2"
+                                    data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="dip-factor">Oil Dip Factor <span class="sym">f_g</span> (0–1)</label>
+                                <input type="number" id="dip-factor" value="0.25" min="0" max="1" step="0.05"
+                                    data-persist>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Scuffing Parameters Panel (ISO/TS 10300-20:2021) -->
+                <details class="collapsible">
+                    <summary>Scuffing Rating Parameters (ISO/TS 10300-20:2021 Flash Temperature Method)</summary>
+                    <div class="collapsible-body">
+                        <div class="input-grid">
+                            <div class="input-group">
+                                <label for="scuff-oil-type">Lubricant Type (<span class="sym">X_L</span>, Table
+                                    4)</label>
+                                <select id="scuff-oil-type" data-persist>
+                                    <option value="mineral" selected>Mineral Oil (EP / Gear Oil, X_L=1.0)</option>
+                                    <option value="pao">Polyalphaolefin — PAO (X_L=0.8)</option>
+                                    <option value="pg_non_water">Polyglycol, Non-Water-Soluble (X_L=0.7)</option>
+                                    <option value="pg_water">Polyglycol, Water-Soluble (X_L=0.6)</option>
+                                    <option value="phosphate_ester">Phosphate Ester (X_L=1.3)</option>
+                                    <option value="traction">Traction Fluid (X_L=1.5)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="scuff-nu100">Oil Viscosity <span class="sym">ν₁₀₀</span> <span
+                                        class="unit-tag">cSt</span></label>
+                                <input type="number" id="scuff-nu100" value="" min="2" max="200" step="0.5"
+                                    placeholder="Auto (VI≈95)" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="scuff-rho15">Oil Density <span class="sym">ρ₁₅</span> <span
+                                        class="unit-tag">kg/m³</span></label>
+                                <input type="number" id="scuff-rho15" value="890" min="700" max="1300" step="5"
+                                    data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="scuff-theta-oil">Oil Temperature <span class="sym">θ_Oil</span> <span
+                                        class="unit-tag" data-unit-label="temp">°C</span></label>
+                                <input type="number" id="scuff-theta-oil" value="90" min="20" max="180" step="5"
+                                    data-unit-type="temp" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="scuff-lube-type">Lubrication Mode (<span class="sym">X_S</span>)</label>
+                                <select id="scuff-lube-type" data-persist>
+                                    <option value="dip" selected>Dip (Splash) Lubrication</option>
+                                    <option value="injection">Injection (Spray / Jet, X_S=1.2)</option>
+                                </select>
+                            </div>
+                            <div class="input-group" id="group-scuff-ed">
+                                <label for="scuff-ed">Wheel Immersion Depth <span class="sym">e_d</span> <span
+                                        class="unit-tag" data-unit-label="length">mm</span></label>
+                                <input type="number" id="scuff-ed" value="" min="1" step="1"
+                                    placeholder="Auto: 0.2 × de2" data-unit-type="length" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="scuff-surface-finish">Flank Surface Texture (<span
+                                        class="sym">C_RS</span>)</label>
+                                <select id="scuff-surface-finish" data-persist>
+                                    <option value="ground" selected>Ground / Milled / Hard Cut (ε=2.0)</option>
+                                    <option value="lapped">Randomly Textured / Lapped (ε=0.5)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="scuff-run-in">Running-In State (<span class="sym">X_E</span>)</label>
+                                <select id="scuff-run-in" data-persist>
+                                    <option value="true" selected>Run-In (X_E = 1.0)</option>
+                                    <option value="false">Not Run-In (Eq. 80)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="scuff-crowning">Load Sharing Crowning (<span class="sym">e</span>)</label>
+                                <select id="scuff-crowning" data-persist>
+                                    <option value="industrial" selected>Industrial (e = 1.5)</option>
+                                    <option value="automotive">Automotive (e = 3.0)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="scuff-driving-gear">Driving Member (<span class="sym">X_Q</span>)</label>
+                                <select id="scuff-driving-gear" data-persist>
+                                    <option value="pinion" selected>Pinion Driving (Speed Reducing)</option>
+                                    <option value="wheel">Wheel Driving (Speed Increasing)</option>
+                                </select>
+                            </div>
+                            <div class="input-group">
+                                <label for="scuff-fzg-test">Scuffing Test Method (Cl. 8.1)</label>
+                                <select id="scuff-fzg-test" data-persist>
+                                    <option value="A/8,3/90" selected>FZG A/8,3/90 (ISO 14635-1)</option>
+                                    <option value="A10/16,6R/90">FZG A10/16,6R/90 (ISO 14635-2)</option>
+                                    <option value="S-A10/16,6R/90">FZG S-A10/16,6R/90 (Shock Test)</option>
+                                    <option value="hypoid">Hypoid-Scuffing-Test (Klein)</option>
+                                    <option value="direct">Direct Limit Temp θ_S,DIN</option>
+                                </select>
+                            </div>
+                            <div class="input-group" id="group-scuff-fzg-stage">
+                                <label for="scuff-fzg-stage">FZG Failure Load Stage (<span class="sym">T_1T</span>,
+                                    Table 6)</label>
+                                <select id="scuff-fzg-stage" data-persist>
+                                    <option value="12" selected>Stage 12 (534.5 Nm — EP Gear Oil)</option>
+                                    <option value="11">Stage 11 (450.1 Nm)</option>
+                                    <option value="10">Stage 10 (372.6 Nm)</option>
+                                    <option value="9">Stage 9 (302.0 Nm)</option>
+                                    <option value="8">Stage 8 (239.3 Nm)</option>
+                                    <option value="7">Stage 7 (183.4 Nm)</option>
+                                    <option value="6">Stage 6 (135.5 Nm)</option>
+                                    <option value="5">Stage 5 (94.1 Nm)</option>
+                                    <option value="4">Stage 4 (60.8 Nm)</option>
+                                </select>
+                            </div>
+                            <div class="input-group hidden" id="group-scuff-theta-direct">
+                                <label for="scuff-theta-sdin">Direct <span class="sym">θ_S,DIN</span> <span
+                                        class="unit-tag" data-unit-label="temp">°C</span></label>
+                                <input type="number" id="scuff-theta-sdin" value="458" min="100" max="800" step="5"
+                                    data-unit-type="temp" data-persist>
+                            </div>
+                            <div class="input-group">
+                                <label for="scuff-structure">Material Structure (<span class="sym">X_W</span>, Table
+                                    7)</label>
+                                <select id="scuff-structure" data-persist>
+                                    <option value="case_avg" selected>Carburized, avg austenite (X_W=1.00)</option>
+                                    <option value="case_low">Carburized, low austenite (X_W=1.15)</option>
+                                    <option value="case_high">Carburized, high austenite (X_W=0.85)</option>
+                                    <option value="through">Through-hardened steel (X_W=1.00)</option>
+                                    <option value="nitrided">Bath / gas nitrided steel (X_W=1.50)</option>
+                                    <option value="phosphated">Phosphate-coated steel (X_W=1.25)</option>
+                                    <option value="copper_coated">Copper-coated steel (X_W=1.50)</option>
+                                    <option value="austenitic">Austenitic stainless steel (X_W=0.45)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </details>
+
+                <!-- Load Spectrum Panel -->
+                <details class="collapsible">
+                    <summary>Variable-Load Spectrum (Palmgren-Miner Lifetime &amp; .dat Import/Export)</summary>
+                    <div class="collapsible-body">
+                        <div
+                            style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem;">
+                            <label class="checkbox-row">
+                                <input type="checkbox" id="spectrum-enable" data-persist>
+                                <span>Enable Variable-Load Spectrum Evaluation</span>
+                            </label>
+                            <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+                                <button type="button" id="spectrum-add-btn" class="action-btn small-btn">+ Add
+                                    Bin</button>
+                                <button type="button" id="spectrum-import-btn" class="action-btn small-btn">Import
+                                    .dat</button>
+                                <button type="button" id="spectrum-export-btn" class="action-btn small-btn">Export
+                                    .dat</button>
+                                <input type="file" id="spectrum-file-input" accept=".dat,.txt" class="hidden">
+                            </div>
+                        </div>
+                        <div class="data-table-wrap">
+                            <table class="data-table" id="spectrum-table">
+                                <thead>
+                                    <tr>
+                                        <th>Bin #</th>
+                                        <th class="num">Duration (h)</th>
+                                        <th class="num">Pinion Speed (rpm)</th>
+                                        <th class="num">Pinion Torque (<span data-unit-label="torque">Nm</span>)</th>
+                                        <th class="num">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                        <div id="spectrum-results-box"></div>
+                    </div>
+                </details>
+
+                <!-- Rating Output KPIs & Tables -->
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">ISO 10300-1/2/3:2014 Safety Factors &amp; Stress Summary</span>
+                        <span class="section-subtitle">Recommended Minimums: SH ≥ 1.0 • SF ≥ 1.3 (Spiral/Hypoid) or 1.5
+                            (Straight)</span>
+                    </div>
+                    <div id="rating-kpi-strip" class="kpi-strip" style="margin-bottom:1rem;"></div>
+                    <div class="data-table-wrap">
+                        <table class="data-table" id="rating-comparison-table">
+                            <thead>
+                                <tr>
+                                    <th>Parameter</th>
+                                    <th class="num col-b1">Method B1 (ISO)</th>
+                                    <th class="num col-b2">Method B2 (AGMA)</th>
+                                </tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- Scuffing Output Panel (ISO/TS 10300-20:2021) -->
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">ISO/TS 10300-20:2021 Scuffing Load Capacity (Flash Temperature
+                            Method)</span>
+                        <span class="section-subtitle">Recommended Minimum: S_S ≥ 1.5 (Marginal 1.0–1.5, High Risk &lt;
+                            1.0)</span>
+                    </div>
+                    <div class="grid-2" style="align-items:start;">
+                        <div class="data-table-wrap">
+                            <table class="data-table" id="scuffing-summary-table">
+                                <thead>
+                                    <tr>
+                                        <th>Scuffing Parameter</th>
+                                        <th>Symbol</th>
+                                        <th class="num">Value</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                        <div id="scuffing-chart-wrap" class="svg-chart-wrap"></div>
+                    </div>
+                    <details class="collapsible" style="margin-top:0.85rem;">
+                        <summary>Local Path-of-Contact Scuffing Profile (Y = 0 … 10)</summary>
+                        <div class="collapsible-body">
+                            <div class="data-table-wrap">
+                                <table class="data-table" id="scuffing-points-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Y</th>
+                                            <th class="num">g_Y</th>
+                                            <th class="num">σ_H,mod,Y</th>
+                                            <th class="num">v_Σvert,Y</th>
+                                            <th class="num">v_g,Y</th>
+                                            <th class="num">λ_z,Y</th>
+                                            <th class="num">μ_Y</th>
+                                            <th class="num">θ_fl,Y</th>
+                                            <th class="num">θ_C,Y</th>
+                                            <th class="num">t_C,Y (µs)</th>
+                                            <th class="num">θ_S,Y</th>
+                                            <th class="num">S_S,Y</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody></tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </details>
+                </div>
+
+                <div class="grid-2">
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">3D Mesh &amp; Bearing Forces (ISO 23509:2016 Annex D)</span>
+                        </div>
+                        <div class="data-table-wrap">
+                            <table class="data-table" id="forces-table">
+                                <thead>
+                                    <tr>
+                                        <th>Component</th>
+                                        <th class="num">Pinion (1)</th>
+                                        <th class="num">Wheel (2)</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-header">
+                            <span class="section-title">Mesh Efficiency &amp; Lubrication (ISO/TR 22849:2011 Cl.
+                                6)</span>
+                        </div>
+                        <div class="data-table-wrap">
+                            <table class="data-table" id="efficiency-table">
+                                <thead>
+                                    <tr>
+                                        <th>Metric</th>
+                                        <th class="num">Value</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- =============================================================== -->
+            <!-- TAB 5: MANUFACTURING & INSPECTION -->
+            <!-- =============================================================== -->
+            <section id="tab-manufacturing" class="tab-content">
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">Manufacturing Drawing Data Sheet</span>
+                        <span class="section-subtitle">Blank Coordinates, Chordal Caliper Dimensions &amp; Cutter
+                            Specifications</span>
+                    </div>
+                    <div class="data-table-wrap">
+                        <table class="data-table" id="mfg-summary-table">
+                            <thead>
+                                <tr>
+                                    <th>Drawing Specification</th>
+                                    <th>Symbol</th>
+                                    <th class="num">Pinion (1)</th>
+                                    <th class="num">Wheel (2)</th>
+                                </tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">ISO 17485:2006 Pitch &amp; Composite Tolerance Chart</span>
+                        <div style="display:flex;gap:0.45rem;">
+                            <button type="button" id="export-tol-png-btn" class="action-btn small-btn">Export
+                                PNG</button>
+                        </div>
+                    </div>
+                    <div id="mfg-tol-svg-wrap" class="svg-chart-wrap"></div>
+                </div>
+            </section>
+
+            <!-- =============================================================== -->
+            <!-- TAB 6: GRAPHICS (2D & 3D) -->
+            <!-- =============================================================== -->
+            <section id="tab-graphics" class="tab-content">
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">2D Gear Views</span>
+                    </div>
+                    <div class="grid-2">
+                        <div class="graphics-card">
+                            <h4 class="graphics-card-title">2D Axial Cross-Section (Blanks &amp; Pitch Cones)</h4>
+                            <canvas id="canvas-axial" class="viewport-2d" width="900" height="540"></canvas>
+                            <div class="graphics-controls">
+                                <button type="button" id="box-zoom-axial" class="action-btn small-btn">Box Zoom</button>
+                                <button type="button" id="dxf-axial-btn" class="action-btn small-btn">Export
+                                    DXF</button>
+                                <button type="button" id="png-axial-btn" class="action-btn small-btn">Export
+                                    PNG</button>
+                                <button type="button" id="popout-axial-btn" class="action-btn small-btn"
+                                    title="Open in a separate window">&#x29C9; Pop Out</button>
+                            </div>
+                        </div>
+
+                        <div class="graphics-card">
+                            <h4 class="graphics-card-title">2D Virtual Cylindrical Tooth Mesh (at Rₘ)</h4>
+                            <canvas id="canvas-virtual-mesh" class="viewport-2d" width="900" height="540"></canvas>
+                            <div class="graphics-controls">
+                                <button type="button" id="box-zoom-mesh" class="action-btn small-btn">Box Zoom</button>
+                                <button type="button" id="dxf-mesh-btn" class="action-btn small-btn">Export DXF</button>
+                                <button type="button" id="png-mesh-btn" class="action-btn small-btn">Export PNG</button>
+                                <button type="button" id="popout-mesh-btn" class="action-btn small-btn"
+                                    title="Open in a separate window">&#x29C9; Pop Out</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">2D Plane of Action &amp; Contact Zone</span>
+                        <span class="section-subtitle">Method B1 Parallelogram / Method B2 Ellipse</span>
+                    </div>
+                    <div class="graphics-card">
+                        <canvas id="canvas-zone" class="viewport-2d" style="height:310px;" width="1200"
+                            height="360"></canvas>
+                        <div class="graphics-controls">
+                            <button type="button" id="box-zoom-zone" class="action-btn small-btn">Box Zoom</button>
+                            <button type="button" id="png-zone-btn" class="action-btn small-btn">Export PNG</button>
+                            <button type="button" id="popout-zone-btn" class="action-btn small-btn"
+                                title="Open in a separate window">&#x29C9; Pop Out</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">3D Gear Models</span>
+                    </div>
+                    <div class="grid-2">
+                        <div class="graphics-card">
+                            <h4 class="graphics-card-title">Pinion (1)</h4>
+                            <div id="viewport-3d-pinion" class="viewport-3d"></div>
+                            <div class="graphics-controls">
+                                <button type="button" id="stl-pinion-btn" class="action-btn small-btn">Export
+                                    STL</button>
+                                <button type="button" id="step-pinion-btn" class="action-btn small-btn">Export
+                                    STEP</button>
+                            </div>
+                        </div>
+
+                        <div class="graphics-card">
+                            <h4 class="graphics-card-title">Wheel (2)</h4>
+                            <div id="viewport-3d-wheel" class="viewport-3d"></div>
+                            <div class="graphics-controls">
+                                <button type="button" id="stl-wheel-btn" class="action-btn small-btn">Export
+                                    STL</button>
+                                <button type="button" id="step-wheel-btn" class="action-btn small-btn">Export
+                                    STEP</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <span class="section-title">3D Full Assembly Meshing View</span>
+                    </div>
+                    <div class="graphics-card">
+                        <div id="viewport-3d-assembly" class="viewport-3d tall"></div>
+                        <div class="graphics-controls">
+                            <input type="range" id="roll-slider-assembly-3d" min="-1" max="1" step="0.01" value="0"
+                                style="width:150px;" title="Manual Roll Phase">
+                            <button type="button" id="rotate-ccw-assembly-3d" class="action-btn small-btn"
+                                title="Hold to rotate counter-clockwise">↺ CCW</button>
+                            <button type="button" id="rotate-cw-assembly-3d" class="action-btn small-btn"
+                                title="Hold to rotate clockwise">↻ CW</button>
+                            <span class="graphics-speed-label">Speed (teeth/s):</span>
+                            <input type="number" id="rotate-speed-assembly-3d" value="1" min="0.1" step="0.5"
+                                class="graphics-speed-input" title="Rotation speed in teeth per second">
+                            <button type="button" id="toggle-anim-btn" class="action-btn small-btn">Play</button>
+                            <button type="button" id="stl-assembly-btn" class="action-btn small-btn">Export STL</button>
+                            <button type="button" id="step-assembly-btn" class="action-btn small-btn">Export
+                                STEP</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <!-- Preliminary Sizing Modal (ISO 23509:2016 Annex B) -->
+    <div id="prelim-sizing-modal" class="rs-modal-overlay" role="dialog" aria-modal="true"
+        aria-labelledby="ps-modal-title" hidden>
+        <div class="rs-modal-card">
+            <div class="rs-modal-header">
+                <div>
+                    <h2 id="ps-modal-title">Preliminary Sizing</h2>
+                    <p class="rs-modal-subtitle">ISO 23509:2016 Annex B — Estimate d<sub>e2</sub>, b<sub>2</sub>,
+                        z<sub>1</sub>, z<sub>2</sub> from torque, ratio &amp; material</p>
+                </div>
+                <button type="button" id="ps-close-btn" class="rs-close-btn" aria-label="Close">&times;</button>
+            </div>
+            <form id="prelim-sizing-form" class="rs-modal-body" novalidate>
+                <div class="rs-grid">
+                    <div class="input-group">
+                        <label for="ps-gear-type">Gear Type</label>
+                        <select id="ps-gear-type">
+                            <option value="straight">Straight Bevel (Method 0)</option>
+                            <option value="zerol">Zerol Bevel (Method 0)</option>
+                            <option value="spiral" selected>Spiral Bevel (Method 0)</option>
+                            <option value="hypoid">Hypoid Gear (Method 1–3)</option>
+                        </select>
+                    </div>
+                    <div class="input-group">
+                        <label for="ps-mat">Material Class (ISO 23509:2016 Table B.1)</label>
+                        <select id="ps-mat">
+                            <option value="Eh" selected>Case-Hardened (Eh)</option>
+                            <option value="IF">Induction Hardened (IF)</option>
+                            <option value="V">Through Hardened (V)</option>
+                            <option value="GGG">Ductile Iron (GGG)</option>
+                        </select>
+                    </div>
+                    <div class="input-group">
+                        <label for="ps-torque">Pinion Torque <span class="sym">T₁</span> <span class="unit-tag"
+                                data-unit-label="torque">Nm</span></label>
+                        <input type="number" id="ps-torque" value="250" min="1" step="10" data-unit-type="torque">
+                    </div>
+                    <div class="input-group">
+                        <label for="ps-ratio">Target Ratio <span class="sym">u</span></label>
+                        <input type="number" id="ps-ratio" value="3.0" min="1" max="10" step="0.1">
+                    </div>
+                </div>
+                <div id="ps-hypoid-row" class="rs-grid hidden">
+                    <div class="input-group">
+                        <label for="ps-method">ISO 23509:2016 Pitch Cone Method</label>
+                        <select id="ps-method">
+                            <option value="1" selected>Method 1 — Gleason Hypoid (FM)</option>
+                            <option value="2">Method 2 — Oerlikon Hypoid (FH)</option>
+                            <option value="3">Method 3 — Klingelnberg Hypoid (FH)</option>
+                        </select>
+                    </div>
+                    <div class="input-group">
+                        <label for="ps-hypoid-a">Hypoid Offset <span class="sym">a</span> <span class="unit-tag"
+                                data-unit-label="length">mm</span></label>
+                        <input type="number" id="ps-hypoid-a" value="" min="0" step="0.5" placeholder="Auto: 0.12 × de2"
+                            data-unit-type="length">
+                    </div>
+                </div>
+                <label class="checkbox-row" style="font-size:0.86rem;">
+                    <input type="checkbox" id="ps-full-fillet">
+                    <span>Full-Fillet Root (maximize root radius ρₐ₀; auto-adjust z₁, α, xₕₘ₁ &amp; kₕ𝒻ₚ to prevent
+                        undercut)</span>
+                </label>
+                <div id="ps-output" class="section-subtitle">Click "Size &amp; Apply" to estimate d<sub>e2</sub>,
+                    b<sub>2</sub>, z<sub>1</sub>, z<sub>2</sub> and recalculate.</div>
+                <div class="rs-modal-footer">
+                    <button type="button" id="ps-cancel-btn" class="action-btn">Cancel</button>
+                    <button type="submit" id="ps-apply-btn" class="primary-btn">Size &amp; Apply</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- About Modal -->
+    <div id="about-modal" class="rs-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="about-modal-title"
+        hidden>
+        <div class="rs-modal-card">
+            <div class="rs-modal-header">
+                <div>
+                    <h2 id="about-modal-title">Bevel &amp; Hypoid Gear Design Calculator</h2>
+                </div>
+                <button type="button" id="about-close-btn" class="rs-close-btn" aria-label="Close">&times;</button>
+            </div>
+            <div class="rs-modal-body" style="gap:0.65rem;font-size:0.88rem;line-height:1.5;">
+                <p style="margin:0;">Implemented standards and calculation methods:</p>
+                <ul style="margin:0;padding-left:1.25rem;display:flex;flex-direction:column;gap:0.35rem;">
+                    <li><strong>ISO 23509:2016</strong> — Bevel &amp; Hypoid Gear Geometry (Methods 0–3, Clauses 6–8,
+                        Annexes B–F)</li>
+                    <li><strong>ISO 10300-1/2/3:2014</strong> — Load Capacity Rating (Pitting &amp; Bending, Methods B1
+                        &amp; B2; verified against <strong>ISO/TR 10300-30:2017</strong>)</li>
+                    <li><strong>ISO/TS 10300-20:2021</strong> — Scuffing Load Capacity (Flash Temperature Method;
+                        verified against <strong>ISO/TR 10300-32:2021</strong>)</li>
+                    <li><strong>ISO 17485:2006</strong> — Bevel Gear Accuracy &amp; Tolerances (Grades 2–11,
+                        Annexes B &amp; C)</li>
+                    <li><strong>ISO/TR 22849:2011</strong> — Design Recommendations, Blank Tolerances, Shimming &amp;
+                        Mesh Efficiency</li>
+                    <li><strong>ISO 6336-5:2016</strong> — Strength &amp; Quality of Gear Materials</li>
+                </ul>
+                <div class="rs-modal-footer">
+                    <button type="button" id="about-ok-btn" class="primary-btn">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- SCRIPTS (Zero-Build Classical Load Order) -->
+    <script src="three.min.js"></script>
+    <script src="OrbitControls.js"></script>
+    <script src="js/units.js"></script>
+    <script src="js/materials.js"></script>
+    <script src="js/ISO-23509.js"></script>
+    <script src="js/ISO-17485.js"></script>
+    <script src="js/ISO-22849.js"></script>
+    <script src="js/ISO-10300-1.js"></script>
+    <script src="js/ISO-10300-2.js"></script>
+    <script src="js/ISO-10300-3.js"></script>
+    <script src="js/ISO-10300-20.js"></script>
+    <script src="js/load-spectrum.js"></script>
+    <script src="js/popout.js"></script>
+    <script src="js/graphics2D.js"></script>
+    <script src="js/graphics3D.js"></script>
+    <script src="js/step-export.js"></script>
+    <script src="js/import-export.js"></script>
+    <script src="js/report.js"></script>
+    <script src="js/main.js"></script>
+    <script src="../gearbox-bridge.js" data-gbx-calc="bevel"></script>
+</body>
+
+</html>

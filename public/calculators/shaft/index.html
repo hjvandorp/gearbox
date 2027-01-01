@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shaft Designer — Fillets, Chamfers, DIN 509 Undercuts, Bores &amp; Center Drills</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="calc-header">
+      <div class="header-left">
+        <span class="badge-mark">SHAFT</span>
+        <div>
+          <h1 class="header-title">Detailed Shaft Designer</h1>
+          <div class="header-sub">Fillets &amp; Angled Chamfers · Parametric Undercuts (r, t₁, t₂, Insert ∠) · Concentric Bores · ISO 6411 Center Drills</div>
+        </div>
+      </div>
+      <div class="header-right">
+        <input id="project-name" class="name-input" type="text" value="Stepped Gearbox Shaft" />
+        <select id="material-preset" title="Shaft Steel Material">
+          <option value="4140">4140 Q&amp;T (Sy=655, Sut=950 MPa)</option>
+          <option value="4340">4340 Q&amp;T (Sy=860, Sut=1080 MPa)</option>
+          <option value="8620">8620 Case-Hard. (Sy=550, Sut=850 MPa)</option>
+          <option value="1045">1045 Normalized (Sy=415, Sut=625 MPa)</option>
+        </select>
+        <button id="calc-all-btn" class="btn btn-primary" type="button">Calculate All</button>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Layout -->
+    <main class="main-grid">
+      <!-- Left Inputs Column -->
+      <div class="inputs-col">
+        <!-- 1. External Stepped Profile -->
+        <section class="card">
+          <div class="card-head">
+            <span>1. External Stepped Profile (Fillets, Chamfers &amp; DIN 509 Undercuts)</span>
+            <button id="btn-add-ext" class="btn btn-xs btn-primary" type="button">+ Add Segment</button>
+          </div>
+          <div class="table-wrap">
+            <table class="edit-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Len (mm)</th>
+                  <th>OD (mm)</th>
+                  <th>Left Edge</th>
+                  <th>Right Edge</th>
+                  <th>Order / Del</th>
+                </tr>
+              </thead>
+              <tbody id="ext-seg-body"></tbody>
+            </table>
+          </div>
+          <div class="table-note">
+            Click any Left/Right Edge pill to configure Fillet, Chamfer (angle from centerline), or Parametric Undercut. Undercuts are only enabled at step-ups; chamfers only on free ends or step-downs.
+          </div>
+        </section>
+
+        <!-- 2. Concentric Bore (Through / Blind / Stepped Internal) -->
+        <section class="card">
+          <div class="card-head">
+            <span>2. Concentric Internal Bores (Through / Blind)</span>
+            <button id="btn-add-bore" class="btn btn-xs" type="button">+ Add Bore</button>
+          </div>
+          <div class="table-wrap">
+            <table class="edit-table">
+              <thead>
+                <tr>
+                  <th>End</th>
+                  <th>Type</th>
+                  <th>ID</th>
+                  <th>Depth</th>
+                  <th>Entry c</th>
+                  <th>Entry ∠°</th>
+                  <th>Bot. r</th>
+                  <th>Drill °</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="bore-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 3. ISO 6411 / DIN 332 Center Drills -->
+        <section class="card">
+          <div class="card-head">
+            <span>3. Shaft End Center Drills (ISO 6411 / DIN 332)</span>
+          </div>
+          <div class="center-drill-grid">
+            <div class="cd-box">
+              <label class="chk-title"><input type="checkbox" id="cd-left-en" checked /> Left End (z = 0)</label>
+              <div class="mini-grid">
+                <label>Form
+                  <select id="cd-left-form">
+                    <option value="A">Form A (60°)</option>
+                    <option value="B">Form B (60° + 120° guard)</option>
+                    <option value="R">Form R (Radiused)</option>
+                  </select>
+                </label>
+                <label>Size (d₁ / d₂ mm)
+                  <select id="cd-left-size">
+                    <option value="2.0/4.25">d1=2.0 / d2=4.25</option>
+                    <option value="2.5/5.3">d1=2.5 / d2=5.3</option>
+                    <option value="3.15/6.7" selected>d1=3.15 / d2=6.7</option>
+                    <option value="4.0/8.5">d1=4.0 / d2=8.5</option>
+                    <option value="5.0/10.6">d1=5.0 / d2=10.6</option>
+                    <option value="6.3/13.2">d1=6.3 / d2=13.2</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="cd-box">
+              <label class="chk-title"><input type="checkbox" id="cd-right-en" checked /> Right End (z = L)</label>
+              <div class="mini-grid">
+                <label>Form
+                  <select id="cd-right-form">
+                    <option value="A">Form A (60°)</option>
+                    <option value="B">Form B (60° + 120° guard)</option>
+                    <option value="R">Form R (Radiused)</option>
+                  </select>
+                </label>
+                <label>Size (d₁ / d₂ mm)
+                  <select id="cd-right-size">
+                    <option value="2.0/4.25">d1=2.0 / d2=4.25</option>
+                    <option value="2.5/5.3">d1=2.5 / d2=5.3</option>
+                    <option value="3.15/6.7" selected>d1=3.15 / d2=6.7</option>
+                    <option value="4.0/8.5">d1=4.0 / d2=8.5</option>
+                    <option value="5.0/10.6">d1=5.0 / d2=10.6</option>
+                    <option value="6.3/13.2">d1=6.3 / d2=13.2</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Viewport & Stress Analysis Column -->
+      <div class="results-col">
+        <!-- KPI Summary -->
+        <div id="kpi-strip" class="kpi-strip"></div>
+
+        <!-- 2D Sectioned Engineering Drawing -->
+        <section class="card drawing-card">
+          <div class="card-head">
+            <span>2D Half-Section Drawing (Scroll to zoom · Drag to pan · Double-click to reset)</span>
+            <span id="total-len-badge" class="mono-tag">L = 260.0 mm</span>
+          </div>
+          <div class="svg-host" id="svg-host">
+            <button id="btn-export-dxf" class="btn btn-xs btn-dxf-overlay" type="button" title="Export closed half-section revolve profile as AutoCAD DXF (mm)">Export DXF</button>
+            <svg id="shaft-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+            <div id="shaft-legend" class="shaft-legend hidden"></div>
+          </div>
+        </section>
+
+        <!-- Shoulder Fillet Stress Concentration & DIN 743 Summary -->
+        <section class="card">
+          <div class="card-head">
+            <span>Shoulder Step &amp; DIN 509 Stress Concentration (Peterson / DIN 743)</span>
+            <span id="load-source-tag" class="mono-tag">Nominal Load</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Step z</th>
+                  <th>Feature</th>
+                  <th>D / d_eff</th>
+                  <th>r (mm)</th>
+                  <th>K_t,b</th>
+                  <th>K_t,t</th>
+                  <th>M (N·m)</th>
+                  <th>T (N·m)</th>
+                  <th>Peak σ_vM</th>
+                  <th>S_y</th>
+                  <th>S_D</th>
+                </tr>
+              </thead>
+              <tbody id="stress-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Edge Feature Modal -->
+  <div id="edge-modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-dialog" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span id="edge-modal-title">Edit Edge Feature</span>
+        <button id="edge-modal-close" class="btn btn-xs" type="button">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="edge-modal-context" class="modal-context"></div>
+        <label class="modal-field">
+          <span>Feature Type</span>
+          <select id="edge-modal-type"></select>
+        </label>
+        <div id="edge-modal-val-wrap" class="modal-field">
+          <label for="edge-modal-val" id="edge-modal-val-label">Radius r (mm)</label>
+          <input id="edge-modal-val" type="number" step="0.2" min="0.1" value="2.0" />
+        </div>
+        <div id="edge-modal-angle-wrap" class="modal-field hidden">
+          <label for="edge-modal-angle">Chamfer Angle from Centerline (°)</label>
+          <input id="edge-modal-angle" type="number" step="5" min="5" max="85" value="45" />
+        </div>
+        <div id="edge-modal-undercut-wrap" class="undercut-grid hidden">
+          <label class="modal-field">
+            <span>Radial Depth t₁ (mm)</span>
+            <input id="edge-modal-t1" type="number" step="0.05" min="0.05" value="0.4" />
+          </label>
+          <label class="modal-field">
+            <span>Radial Angle α₁ (° from CL)</span>
+            <input id="edge-modal-a1" type="number" step="0.5" min="1" max="80" value="17.5" />
+          </label>
+          <label class="modal-field">
+            <span>Face Depth t₂ (mm)</span>
+            <input id="edge-modal-t2" type="number" step="0.05" min="0" value="0.3" />
+          </label>
+          <label class="modal-field">
+            <span>Face Angle α₂ (° from vert.)</span>
+            <input id="edge-modal-a2" type="number" step="0.5" min="1" max="80" value="17.5" />
+          </label>
+        </div>
+        <div id="edge-modal-din-info" class="din-info hidden"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="edge-modal-cancel" class="btn" type="button">Cancel</button>
+        <button id="edge-modal-apply" class="btn btn-primary" type="button">Apply Feature</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="shaft-engine.js"></script>
+  <script src="dxf-export.js"></script>
+  <script src="main.js"></script>
+  <script src="../gearbox-bridge.js" data-gbx-calc="shaft"></script>
+</body>
+</html>

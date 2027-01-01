@@ -1,0 +1,20 @@
+[package]
+name = "gearbox-design-studio"
+version = "0.1.0"
+description = "Unified Gearbox Design Studio — ISO 3952 Sketcher, Kinematics, 3D Shaft FEA & Gear/Bearing Calculators"
+authors = ["Gearbox Design Studio"]
+edition = "2021"
+
+[lib]
+name = "gearbox_design_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

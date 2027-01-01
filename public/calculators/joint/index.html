@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Keyway &amp; Spline Designer — DIN 6885 / DIN 5480 / ISO 4156</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="calc-header">
+      <div class="header-left">
+        <span class="badge-mark">JOINT</span>
+        <div>
+          <h1 class="header-title">Keyway &amp; Spline Designer</h1>
+          <div class="header-sub">Parallel Keyways (DIN 6885 / DIN 6892) · Involute Splines (DIN 5480 / ISO 4156 / DIN 5466)</div>
+        </div>
+      </div>
+      <div class="header-right">
+        <input id="project-name" class="name-input" type="text" value="Shaft-Hub Connection" />
+        <button id="btn-report" class="btn" type="button">Report (PDF)</button>
+        <button id="calc-all-btn" class="btn btn-primary" type="button">Calculate All</button>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      <!-- Left Inputs Column -->
+      <div class="inputs-col">
+        <!-- Connection Mode Toggle -->
+        <section class="card">
+          <div class="card-head">
+            <span>1. Interface Selection &amp; Operating Load</span>
+            <span style="display:inline-flex;gap:10px;align-items:center;">
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;text-transform:none;cursor:pointer;">
+                <input type="checkbox" id="chk-enable-iface2" style="accent-color:var(--primary-color);" />
+                <span>Interface 2</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;text-transform:none;cursor:pointer;">
+                <input type="checkbox" id="chk-enable-iface3" style="accent-color:var(--primary-color);" />
+                <span>Interface 3</span>
+              </label>
+            </span>
+          </div>
+          <div class="card-body">
+            <div class="iface-bar" id="iface-bar">
+              <button type="button" class="iface-btn active" id="btn-iface-0" data-iface="0">Interface 1</button>
+              <button type="button" class="iface-btn hidden" id="btn-iface-1" data-iface="1">Interface 2</button>
+              <button type="button" class="iface-btn hidden" id="btn-iface-2" data-iface="2">Interface 3</button>
+            </div>
+            <div class="mode-toggle" role="tablist" style="margin-top:8px;">
+              <button type="button" class="mode-btn active" id="btn-mode-keyway" data-mode="keyway">Parallel Keyway (DIN 6885)</button>
+              <button type="button" class="mode-btn" id="btn-mode-spline" data-mode="spline">Involute Spline (DIN 5480)</button>
+            </div>
+
+            <div class="field-grid" style="margin-top:10px;">
+              <label>Nominal Torque T (N·m)<input id="in-torque" type="number" step="10" min="0" value="350" /></label>
+              <label>Application Factor K<sub>A</sub><input id="in-ka" type="number" step="0.05" min="1.0" value="1.0" /></label>
+              <label>Shaft Material
+                <select id="mat-shaft">
+                  <option value="4140" selected>4140 / 42CrMo4 Q&amp;T (Sy=655)</option>
+                  <option value="4340">4340 / 34CrNiMo6 Q&amp;T (Sy=860)</option>
+                  <option value="8620">8620 Case-Hard. (Sy=550, p=520)</option>
+                  <option value="1045">1045 / C45 Normalized (Sy=415)</option>
+                </select>
+              </label>
+              <label>Hub Material
+                <select id="mat-hub">
+                  <option value="4140" selected>4140 / 42CrMo4 Q&amp;T (Sy=655)</option>
+                  <option value="4340">4340 / 34CrNiMo6 Q&amp;T (Sy=860)</option>
+                  <option value="8620">8620 Case-Hard. (Sy=550, p=520)</option>
+                  <option value="1045">1045 / C45 Normalized (Sy=415)</option>
+                  <option value="cast_iron">GGG-60 Ductile Iron (Sy=370)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Keyway Geometry Card -->
+        <section class="card" id="card-keyway">
+          <div class="card-head">
+            <span>2. Parallel Keyway Geometry (DIN 6885-A / B)</span>
+            <button id="btn-din-lookup" class="btn btn-xs btn-primary" type="button" title="Auto-fill b, h, t1, t2 from DIN 6885-A table for this shaft diameter">DIN 6885 Auto-Size</button>
+          </div>
+          <div class="card-body">
+            <div class="field-grid">
+              <label>Shaft Diameter d (mm)<input id="kw-d" type="number" step="1" min="6" value="40" /></label>
+              <label>Hub Outside Dia D<sub>h</sub> (mm)<input id="kw-hub-od" type="number" step="2" min="16" value="72" /></label>
+              <label>Key Width b (mm)<input id="kw-b" type="number" step="0.5" min="2" value="12" /></label>
+              <label>Key Height h (mm)<input id="kw-h" type="number" step="0.5" min="2" value="8" /></label>
+              <label>Shaft Groove Depth t₁ (mm)<input id="kw-t1" type="number" step="0.1" min="0.5" value="5.0" /></label>
+              <label>Hub Groove Depth t₂ (mm)<input id="kw-t2" type="number" step="0.1" min="0.5" value="3.3" /></label>
+              <label>Key / Hub Length L (mm)<input id="kw-len" type="number" step="2" min="8" value="45" /></label>
+              <label>Key Form
+                <select id="kw-form">
+                  <option value="A" selected>Form A — Rounded Ends (L_eff = L − b)</option>
+                  <option value="B">Form B — Square Ends (L_eff = L)</option>
+                </select>
+              </label>
+              <label>Number of Keys
+                <select id="kw-nkeys">
+                  <option value="1" selected>1 Key (φ = 1.00)</option>
+                  <option value="2">2 Keys at 180° (φ = 0.75)</option>
+                </select>
+              </label>
+              <label>Key Material
+                <select id="mat-key">
+                  <option value="key_c45k" selected>C45K Key Steel (DIN 6880, Sy=490)</option>
+                  <option value="4140">4140 Q&amp;T Steel (Sy=655)</option>
+                  <option value="4340">4340 Q&amp;T Steel (Sy=860)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Spline Geometry Card -->
+        <section class="card hidden" id="card-spline">
+          <div class="card-head">
+            <span>2. Involute Spline Geometry (DIN 5480 / ISO 4156)</span>
+            <button id="btn-spline-autosize" class="btn btn-xs btn-primary" type="button" title="Pick tooth count z from nominal shaft diameter and module">Auto-Size z</button>
+          </div>
+          <div class="card-body">
+            <div class="field-grid">
+              <label>Module m (mm)
+                <select id="sp-m">
+                  <option value="0.5">0.5</option>
+                  <option value="0.8">0.8</option>
+                  <option value="1.0">1.0</option>
+                  <option value="1.25">1.25</option>
+                  <option value="1.5">1.5</option>
+                  <option value="2.0" selected>2.0</option>
+                  <option value="2.5">2.5</option>
+                  <option value="3.0">3.0</option>
+                  <option value="4.0">4.0</option>
+                  <option value="5.0">5.0</option>
+                  <option value="6.0">6.0</option>
+                </select>
+              </label>
+              <label>Number of Teeth z<input id="sp-z" type="number" step="1" min="6" max="120" value="18" /></label>
+              <label>Pressure Angle α (°)
+                <select id="sp-alpha">
+                  <option value="30" selected>30° (DIN 5480 / ISO 4156 Std)</option>
+                  <option value="37.5">37.5° (ISO 4156 / SAE)</option>
+                  <option value="45">45° (Fine Pitch)</option>
+                </select>
+              </label>
+              <label>Engagement Length L (mm)<input id="sp-len" type="number" step="2" min="6" value="32" /></label>
+              <label>Hub Outside Dia D<sub>h</sub> (mm)<input id="sp-hub-od" type="number" step="2" min="16" value="62" /></label>
+              <label>Load Dist. Factor K<sub>λ</sub><input id="sp-klambda" type="number" step="0.05" min="1.0" max="2.5" value="1.25" title="Accounts for helix/misalignment along spline length (1.0–1.5 typical)" /></label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Warnings -->
+        <div id="warnings-box" class="warnings-box hidden"></div>
+      </div>
+
+      <!-- Right Viewport & Results Column -->
+      <div class="results-col">
+        <div id="dual-summary-bar" class="dual-summary-bar hidden"></div>
+        <div id="kpi-strip" class="kpi-strip"></div>
+
+        <section class="card drawing-card">
+          <div class="card-head">
+            <span>2D Radial Cross-Section (Scroll to zoom · Drag to pan · Double-click to reset)</span>
+            <span id="section-badge" class="mono-tag">DIN 6885-A</span>
+          </div>
+          <div class="svg-host" id="svg-host">
+            <svg id="joint-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span>Detailed Stress &amp; Safety Factor Summary</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Check</th>
+                  <th>Calculated Stress</th>
+                  <th>Allowable Limit</th>
+                  <th>Safety Factor</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="stress-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="joint-engine.js"></script>
+  <script src="main.js"></script>
+  <script src="../gearbox-bridge.js" data-gbx-calc="joint"></script>
+</body>
+</html>
