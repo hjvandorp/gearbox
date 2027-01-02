@@ -937,6 +937,15 @@
                 $('mat2-hard-unit').textContent = m.hardnessUnit;
             }
             root.Units.writeInputMetric('pinion-torque', torque);
+            // Scale blank backing & ISO 17485 accuracy grade to the newly sized pair
+            const mEtNew = est.de2 / Math.max(1, est.z2);
+            root.Units.writeInputMetric('backing1', Math.round(Math.min(12, Math.max(7, 2.1 * mEtNew))));
+            root.Units.writeInputMetric('backing2', Math.round(Math.max(14, Math.min(26, 3.4 * mEtNew))));
+            const dm1New = est.dm2 / Math.max(0.1, est.z2 / Math.max(1, est.z1));
+            const vtNew = (Math.PI * dm1New * Math.abs(numVal('pinion-rpm', 1500))) / 60000;
+            const isoGradeNew = vtNew > 15 ? '5' : vtNew >= 5 ? '6' : '7';
+            if ($('iso-grade-1')) $('iso-grade-1').value = isoGradeNew;
+            if ($('iso-grade-2')) $('iso-grade-2').value = isoGradeNew;
             // Clear blank overrides so defaults auto-scale to the newly sized gear pair
             ['bore1', 'bore2', 'cb-dia-1', 'cb-dia-2', 'flange-thick-1', 'flange-thick-2', 'bcd-1', 'bcd-2', 'hole-dia-1', 'hole-dia-2'].forEach(id => {
                 if ($(id)) $(id).value = '';

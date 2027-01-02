@@ -706,10 +706,24 @@
             setField('aw' + (i + 1), res.aw[i], 'length');
         }
 
+        const iso286JS9Mm = (dimMm) => {
+            const d = Math.max(0, Number(dimMm) || 0);
+            const table = [
+                [3, 25], [6, 30], [10, 36], [18, 43], [30, 52], [50, 62], [80, 74],
+                [120, 87], [180, 100], [250, 115], [315, 130], [400, 140], [500, 155],
+                [630, 175], [800, 200], [1000, 230], [Infinity, 260]
+            ];
+            for (const [maxD, it9Um] of table) {
+                if (d <= maxD) return Math.round((it9Um / 2000) * 1000) / 1000;
+            }
+            return 0.05;
+        };
+
         const isHCR = (res.gearType === 'hcr-spur' || res.gearType === 'hcr-helical');
         const meshCount = (res.config === 'pair') ? 1 : (res.config === '4-train' ? 3 : 2);
         for (let m = 1; m <= meshCount; m++) {
-            setField('aw-tol-' + m, 0.1, 'length');
+            const awM = res.aw[m - 1] ?? res.aw[0] ?? 100;
+            setField('aw-tol-' + m, iso286JS9Mm(awM), 'length');
         }
 
         const cosBeta = Math.cos(Math.abs(res.beta) * Math.PI / 180);
@@ -747,12 +761,13 @@
             setField('tip-alteration-' + i, 0, 'length');
             setField('quality-grade-' + i, res.tolClass);
 
-            // Tolerances defaults
+            // Tolerances defaults (tooth thickness reductions finalized after initial calc using sn-min-backlash)
+            const dfAllow = Math.round(Math.max(0.10, 0.04 * res.mn) * 100) / 100;
             setField('da-tol-' + i, suggestedDaTol, 'length');
             setField('b-tol-' + i, 0.1, 'length');
-            setField('sn-tol-upper-' + i, 0.1, 'length');
-            setField('sn-tol-lower-' + i, 0.15, 'length');
-            setField('df-allowance-' + i, 0.15, 'length');
+            setField('sn-tol-upper-' + i, 0, 'length');
+            setField('sn-tol-lower-' + i, 0, 'length');
+            setField('df-allowance-' + i, dfAllow, 'length');
             setField('ra-' + i, isHCR ? 0.3 : 0.8, 'roughness');
 
             // Profile & Helix Modifications
@@ -803,10 +818,21 @@
         const calcAllBtn = document.getElementById('calc-all-btn');
         if (calcAllBtn) calcAllBtn.click();
 
-        // Iteratively select measuring ball diameter (dM) and teeth spanned (k) using calculated geometry
+        // Iteratively select tooth thickness reductions (module-scaled, >=0.03 mm range),
+        // then measuring ball diameter (dM) and teeth spanned (k) using calculated geometry
         const readOutLen = (id) => (typeof Units !== 'undefined' && typeof Units.readOutputMetric === 'function')
             ? Units.readOutputMetric(id, 'length')
             : parseFloat(document.getElementById(id)?.textContent);
+
+        const snRange = Math.max(0.03, Math.round(0.015 * res.mn * 100) / 100);
+        for (let i = 1; i <= gearCount; i++) {
+            const snMin = readOutLen('sn-min-backlash-' + i);
+            const snUpper = Math.ceil(Math.max(isFinite(snMin) ? snMin : 0, 0.025 * res.mn) * 100) / 100;
+            const snLower = Number((snUpper + snRange).toFixed(3));
+            setField('sn-tol-upper-' + i, snUpper, 'length');
+            setField('sn-tol-lower-' + i, snLower, 'length');
+        }
+        if (calcAllBtn) calcAllBtn.click();
 
         let updatedInspectionInputs = false;
         for (let i = 1; i <= gearCount; i++) {

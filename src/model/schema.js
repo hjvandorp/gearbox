@@ -65,7 +65,7 @@ export function createShaft({
   angle2D = null, // arbitrary 2D schematic orientation angle in degrees (0°=Right, 90°=Down, 180°=Left, 270°=Up)
   x = 120,
   y = 200,
-  angleDeg = 270, // 3D azimuth angle (deg) around mating parent shaft in transverse plane (0°=+X, 90°=Top, 180°=-X, 270°=Bottom)
+  angleDeg = undefined, // 3D azimuth angle (deg) in transverse plane (horizontal: around parent; vertical bevel: 90°=Top, 0°=Front/+Z, 180°=Rear/-Z)
   length = 260,
   segments = null,
   material = { name: '4140 Steel', E: 206000, G: 79200, rho: 7850 }
@@ -73,6 +73,9 @@ export function createShaft({
   const resolvedAngle2D = Number.isFinite(Number(angle2D)) && angle2D !== null
     ? Number(angle2D)
     : (orientation === 'vertical' ? 90 : 0);
+  const resolvedAngleDeg = Number.isFinite(Number(angleDeg)) && angleDeg !== null
+    ? Number(angleDeg)
+    : (orientation === 'vertical' ? 90 : 270);
   return {
     id,
     name,
@@ -81,7 +84,7 @@ export function createShaft({
     angle2D: resolvedAngle2D,
     x, // 2D schematic start X (mm)
     y, // 2D schematic centerline Y (mm)
-    angleDeg,
+    angleDeg: resolvedAngleDeg,
     length,
     segments: segments || [
       { id: nextId('seg'), length: Math.round(length * 0.25), od: 40, idBore: 0 },
@@ -96,6 +99,56 @@ export function getShaftAngle2D(shaft) {
   if (!shaft) return 0;
   if (Number.isFinite(Number(shaft.angle2D))) return Number(shaft.angle2D);
   return shaft.orientation === 'vertical' ? 90 : 0;
+}
+
+/**
+ * Compute the included angle difference (0°..180°) between two shafts' 2D angles.
+ */
+export function computeShaftAngleDiffDeg(s1, s2) {
+  const a1 = getShaftAngle2D(s1);
+  const a2 = getShaftAngle2D(s2);
+  const diff = Math.abs((((a1 - a2) % 360) + 360) % 360);
+  return Number((diff > 180 ? 360 - diff : diff).toFixed(2));
+}
+
+/**
+ * Compute the included shaft angle Σ (0°..180°) between two bevel gears meeting at their
+ * common pitch-cone apex, accounting for each gear's `coneSide` facing direction along its shaft.
+ */
+export function computeBevelShaftAngle(s1, s2, g1, g2) {
+  const a1 = (getShaftAngle2D(s1) * Math.PI) / 180;
+  const a2 = (getShaftAngle2D(s2) * Math.PI) / 180;
+  const side1 = g1?.coneSide < 0 ? -1 : 1;
+  const side2 = g2?.coneSide < 0 ? -1 : 1;
+  const v1x = side1 * Math.cos(a1);
+  const v1y = side1 * Math.sin(a1);
+  const v2x = side2 * Math.cos(a2);
+  const v2y = side2 * Math.sin(a2);
+  const dot = Math.max(-1, Math.min(1, v1x * v2x + v1y * v2y));
+  return Number((Math.acos(dot) * (180 / Math.PI)).toFixed(2));
+}
+
+/**
+ * Sync every bevel mesh's `shaftAngle` (and both bevel gears' `shaftAngle`) to match
+ * the true included angle Σ between the two bevel cones meeting at their common apex.
+ */
+export function syncBevelMeshShaftAngles(project) {
+  const shaftsById = new Map((project?.shafts || []).map((s) => [s.id, s]));
+  const elementsById = new Map((project?.elements || []).map((e) => [e.id, e]));
+  for (const m of project?.meshes || []) {
+    if (m.meshType !== 'bevel') continue;
+    const g1 = elementsById.get(m.gear1Id);
+    const g2 = elementsById.get(m.gear2Id);
+    const s1 = g1 ? shaftsById.get(g1.shaftId) : null;
+    const s2 = g2 ? shaftsById.get(g2.shaftId) : null;
+    if (!s1 || !s2) continue;
+    const sigma = computeBevelShaftAngle(s1, s2, g1, g2);
+    if (sigma > 0.5 && sigma < 179.5) {
+      m.shaftAngle = sigma;
+      g1.shaftAngle = sigma;
+      g2.shaftAngle = sigma;
+    }
+  }
 }
 
 export function getShaftTotalLength(shaft) {
@@ -135,6 +188,47 @@ export function setElementRefZ(el, refZ) {
   else el.z = Number(val.toFixed(3));
 }
 
+export function normalizeShaftConnection(val) {
+  if (val === 'integral' || val === 'spline' || val === 'key' || val === 'free') return val;
+  return 'key'; // legacy 'fixed' or unset -> 'key'
+}
+
+export function getShaftConnectionLabel(val) {
+  const norm = normalizeShaftConnection(val);
+  if (norm === 'integral') return 'Integral';
+  if (norm === 'spline') return 'Spline';
+  if (norm === 'free') return 'Free/Idler';
+  return 'Key';
+}
+
+export function getIntegralBlankGeometry(el) {
+  if (!el) return null;
+  if (el.type === 'cylindrical_gear') {
+    if (el.gearRole === 'ring' || el.gearRole === 'internal') return null;
+    const dp = getPitchDiameter(el);
+    const m = Math.max(0.5, Number(el.module) || 3);
+    const x = Number(el.profileShift) || 0;
+    const da = dp + 2 * m * (1 + x);
+    const df = Math.max(6, dp - 2 * m * (1.25 - x));
+    const width = Math.max(4, Number(el.faceWidth) || 36);
+    return { od: Number(da.toFixed(3)), rootDia: Number(df.toFixed(3)), width };
+  }
+  if (el.type === 'bevel_gear') {
+    const dp = getPitchDiameter(el);
+    const m = Math.max(0.5, Number(el.module) || 5);
+    const da = dp + 2 * m;
+    const df = Math.max(6, dp - 2.5 * m);
+    const width = Math.max(6, Number(el.faceWidth) || 36);
+    return { od: Number(da.toFixed(3)), rootDia: Number(df.toFixed(3)), width };
+  }
+  if ((el.type === 'power_input' || el.type === 'power_output') && (el.driveType === 'belt_pulley' || el.driveType === 'chain_sprocket')) {
+    const od = Math.max(20, Number(el.pitchDiameter) || 160);
+    const width = Math.max(6, Number(el.width) || 20);
+    return { od: Number(od.toFixed(3)), rootDia: Number((od * 0.9).toFixed(3)), width };
+  }
+  return null;
+}
+
 export function getShaftSegmentAt(shaft, z) {
   const segs = shaft?.segments;
   if (!segs?.length) {
@@ -161,6 +255,293 @@ export function getShaftDiameterAt(shaft, z) {
   return getShaftSegmentAt(shaft, z).od;
 }
 
+/**
+ * Check whether two shafts are strictly coaxial (parallel axes and zero perpendicular offset).
+ */
+export function areShaftsCoaxial(s1, s2, tolMm = 1.0) {
+  if (!s1 || !s2) return false;
+  if (s1.id === s2.id) return true;
+  const a1 = getShaftAngle2D(s1);
+  const a2 = getShaftAngle2D(s2);
+  const diff = Math.abs((((a1 - a2) % 360) + 540) % 360 - 180);
+  const parallelErr = Math.min(diff, Math.abs(180 - diff));
+  if (parallelErr > 0.5) return false;
+
+  const rad = (a1 * Math.PI) / 180;
+  const nx = -Math.sin(rad);
+  const ny = Math.cos(rad);
+  const dx = (Number(s2.x) || 0) - (Number(s1.x) || 0);
+  const dy = (Number(s2.y) || 0) - (Number(s1.y) || 0);
+  return Math.abs(dx * nx + dy * ny) <= tolMm;
+}
+
+/**
+ * Resolve the inner-race and outer-race mating targets for a bearing element.
+ * Backward-compatible with legacy bearings that only specify `shaftId` and optional `mountedGearId`.
+ */
+export function getBearingRaceTargets(brg, project) {
+  const shaftsById = new Map((project?.shafts || []).map((s) => [s.id, s]));
+  const elementsById = new Map((project?.elements || []).map((e) => [e.id, e]));
+  const parentShaft = shaftsById.get(brg?.shaftId) || null;
+  const brgZ = Number(brg?.z) || 0;
+
+  const zOnShaft = (targetShaft) => {
+    if (!targetShaft) return 0;
+    if (!parentShaft || targetShaft.id === parentShaft.id) return brgZ;
+    const len = getShaftTotalLength(targetShaft);
+    const projected = brgZ + ((Number(parentShaft.x) || 0) - (Number(targetShaft.x) || 0));
+    return Math.max(0, Math.min(len, projected));
+  };
+
+  // Inner race target
+  const inType = brg?.innerRaceType || 'shaft';
+  let inner;
+  if (inType === 'housing') {
+    inner = { kind: 'housing', label: 'Housing / Fixed Spindle' };
+  } else {
+    const sid = brg?.innerRaceShaftId || brg?.shaftId || null;
+    const s = shaftsById.get(sid) || parentShaft;
+    const zAt = zOnShaft(s);
+    const seg = s ? getShaftSegmentAt(s, zAt) : null;
+    inner = {
+      kind: 'shaft',
+      shaftId: s?.id || sid,
+      shaft: s,
+      zAt,
+      surface: 'od',
+      diameter: seg ? seg.od : 0,
+      label: s ? s.name : 'Shaft'
+    };
+  }
+
+  // Outer race target
+  const outType = brg?.outerRaceType || (brg?.mountedGearId ? 'gear' : 'housing');
+  let outer;
+  if (outType === 'gear' && brg?.mountedGearId) {
+    const g = elementsById.get(brg.mountedGearId) || null;
+    outer = {
+      kind: 'gear',
+      gearId: brg.mountedGearId,
+      gear: g,
+      diameter: g ? (Number(g.bore) || 0) : 0,
+      label: g ? g.name : 'Gear'
+    };
+  } else if (outType === 'shaft') {
+    const sid = brg?.outerRaceShaftId || brg?.shaftId || null;
+    const s = shaftsById.get(sid) || parentShaft;
+    const zAt = zOnShaft(s);
+    const seg = s ? getShaftSegmentAt(s, zAt) : null;
+    outer = {
+      kind: 'shaft',
+      shaftId: s?.id || sid,
+      shaft: s,
+      zAt,
+      surface: 'bore',
+      diameter: seg ? (Number(seg.seg?.idBore) || 0) : 0,
+      label: s ? s.name : 'Shaft'
+    };
+  } else {
+    outer = { kind: 'housing', label: 'Housing (Ground)' };
+  }
+
+  return { inner, outer };
+}
+
+/**
+ * Compute the signed inner/outer race speeds and absolute relative speed Δn = |n_inner − n_outer| (rpm)
+ * for a bearing, accounting for housing (0 rpm), coaxial/inter-shaft mounting, and planet gears.
+ */
+export function getBearingRelativeRPM(brg, project, kinematics) {
+  const { inner, outer } = getBearingRaceTargets(brg, project);
+  const shaftRPM = (sid) => {
+    const sr = kinematics?.shaftsById?.get(sid);
+    return sr?.solved ? (Number(sr.speedRPM) || 0) : 0;
+  };
+
+  const nInner = inner.kind === 'shaft' ? shaftRPM(inner.shaftId) : 0;
+  let nOuter = 0;
+  if (outer.kind === 'shaft') {
+    nOuter = shaftRPM(outer.shaftId);
+  } else if (outer.kind === 'gear' && outer.gear) {
+    // Planet gear on a planet pin: use relative planet spin from planetary solver
+    const planStage = (project?.planetaryStages || []).find((st) => st.planetElementId === outer.gear.id);
+    if (planStage) {
+      const pr = (kinematics?.planetary || []).find((p) => p.stageId === planStage.id);
+      if (pr) return Math.abs(Number(pr.nPlanetRelCarrier) || 0);
+    }
+    // Free-spinning idler gear on a stationary pin: read solved gear speed from mesh results
+    if (!isGearConnectedToShaft(outer.gear, project)) {
+      const mr = (kinematics?.meshes || []).find(
+        (m) => m.driverId === outer.gear.id || m.drivenId === outer.gear.id
+      );
+      if (mr) {
+        nOuter = mr.driverId === outer.gear.id ? (Number(mr.inputRPM) || 0) : (Number(mr.outputRPM) || 0);
+      } else {
+        nOuter = 0;
+      }
+    } else {
+      nOuter = shaftRPM(outer.gear.shaftId);
+    }
+  }
+
+  return Math.abs(nInner - nOuter);
+}
+
+/**
+ * Compute ISO 6336-1 / ISO 10300-1 gear mounting geometry from the sketcher shaft & bearings:
+ *  - dsh: shaft diameter at gear station (always available)
+ *  - Exactly 2 supporting bearings on shaft -> unambiguously computes bearingSpan (l), spanOffset (s), mountType ('symmetric'|'cantilever')
+ *  - 3+ bearings -> requires user to pick 2 governing bearings (supportBearingIds), enter manual values, or choose ISO Defaults
+ *  - 0 or 1 bearing -> warns on fixed-axis/bevel gears (planetary sun/planet/ring default cleanly to ISO defaults)
+ */
+export function computeGearMountingGeometry(gear, project) {
+  const shaft = (project?.shafts || []).find((s) => s.id === gear?.shaftId) || null;
+  const zG = Number(gear?.z) || 0;
+  const segInfo = shaft ? getShaftSegmentAt(shaft, zG) : null;
+  const dsh = segInfo ? segInfo.od : 0;
+  const shaftBore = segInfo ? Math.max(0, Number(segInfo.seg?.idBore) || 0) : 0;
+
+  // Physical rim/bore diameter d_i (mm) for ISO 6336-3 Y_B rim thickness:
+  //  - Internal/ring gear: outer diameter of ring housing (shaft OD)
+  //  - External gear with in-bore bearing(s): bearing outer race OD
+  //  - External gear with explicit bore > 0: gear.bore
+  //  - Integral gear on solid/hollow shaft: shaft inner bore (0 if solid)
+  //  - Keyed/splined/free gear directly on shaft: shaft OD
+  const isInternalGear = gear?.gearRole === 'ring' || gear?.gearRole === 'internal';
+  const inBoreBearings = (project?.elements || []).filter(
+    (e) => e.type === 'bearing' && e.mountedGearId === gear?.id
+  );
+  const maxInBoreBrgOD = inBoreBearings.reduce((mx, b) => Math.max(mx, Number(b.od) || 0), 0);
+  let di = 0;
+  if (isInternalGear) {
+    di = dsh > 0 ? dsh : 0;
+  } else if (maxInBoreBrgOD > 0) {
+    di = maxInBoreBrgOD;
+  } else if (Number(gear?.bore) > 0) {
+    di = Number(gear.bore);
+  } else if (normalizeShaftConnection(gear?.hubConnection) === 'integral') {
+    di = shaftBore;
+  } else {
+    di = dsh;
+  }
+
+  const shaftBearings = shaft
+    ? (project?.elements || [])
+      .filter((e) => e.type === 'bearing' && e.shaftId === shaft.id && e.mountedGearId !== gear.id)
+      .sort((a, b) => (Number(a.z) || 0) - (Number(b.z) || 0))
+    : [];
+
+  const isPlanetaryMember = gear?.type === 'cylindrical_gear'
+    && ['sun', 'planet', 'ring', 'internal'].includes(gear.gearRole);
+  const mode = gear?.mountingMode || 'auto';
+
+  const calcFromPair = (b1, b2) => {
+    const z1 = Number(b1.z) || 0;
+    const z2 = Number(b2.z) || 0;
+    const zLo = Math.min(z1, z2);
+    const zHi = Math.max(z1, z2);
+    const bearingSpan = Math.abs(zHi - zLo);
+    const spanCenter = (zLo + zHi) / 2;
+    const spanOffset = Math.abs(zG - spanCenter);
+    const mountType = (zG >= zLo - 0.5 && zG <= zHi + 0.5) ? 'symmetric' : 'cantilever';
+    return {
+      dsh,
+      di,
+      hasSpan: bearingSpan > 0.5,
+      bearingSpan: Number(bearingSpan.toFixed(2)),
+      spanOffset: Number(spanOffset.toFixed(2)),
+      mountType,
+      bearingIds: [b1.id, b2.id],
+      shaftBearings,
+      mode,
+      warning: null
+    };
+  };
+
+  if (mode === 'default') {
+    return { dsh, di, hasSpan: false, bearingSpan: null, spanOffset: null, mountType: null, bearingIds: null, shaftBearings, mode, source: 'default', warning: null };
+  }
+
+  if (mode === 'manual') {
+    const l = Number(gear.manualBearingSpan);
+    const s = Number(gear.manualSpanOffset);
+    const mt = gear.manualMountType === 'cantilever' ? 'cantilever' : 'symmetric';
+    if (Number.isFinite(l) && l > 0) {
+      return {
+        dsh,
+        di,
+        hasSpan: true,
+        bearingSpan: Number(l.toFixed(2)),
+        spanOffset: Number((Number.isFinite(s) && s >= 0 ? s : 0).toFixed(2)),
+        mountType: mt,
+        bearingIds: null,
+        shaftBearings,
+        mode,
+        source: 'manual',
+        warning: null
+      };
+    }
+    return {
+      dsh,
+      di,
+      hasSpan: false,
+      bearingSpan: null,
+      spanOffset: null,
+      mountType: mt,
+      bearingIds: null,
+      shaftBearings,
+      mode,
+      source: 'manual_incomplete',
+      warning: `"${gear.name}" mounting mode is Manual, but Bearing Span (l) is not set (enter l > 0 or switch to Use ISO Defaults).`
+    };
+  }
+
+  // mode === 'auto'
+  if (shaftBearings.length === 2) {
+    return { ...calcFromPair(shaftBearings[0], shaftBearings[1]), source: 'auto_2brg' };
+  }
+
+  if (shaftBearings.length >= 3) {
+    const ids = Array.isArray(gear.supportBearingIds) ? gear.supportBearingIds : [];
+    const bA = ids[0] ? shaftBearings.find((b) => b.id === ids[0]) : null;
+    const bB = ids[1] ? shaftBearings.find((b) => b.id === ids[1]) : null;
+    if (bA && bB && bA.id !== bB.id) {
+      return { ...calcFromPair(bA, bB), source: 'selected_2brg' };
+    }
+    return {
+      dsh,
+      di,
+      hasSpan: false,
+      bearingSpan: null,
+      spanOffset: null,
+      mountType: null,
+      bearingIds: null,
+      shaftBearings,
+      mode,
+      source: 'ambiguous_3plus',
+      warning: `"${gear.name}" on "${shaft?.name || 'shaft'}" has ${shaftBearings.length} bearings — select 2 governing bearings, enter manual mounting span, or choose Use ISO Defaults.`
+    };
+  }
+
+  // 0 or 1 supporting bearing
+  if (isPlanetaryMember) {
+    return { dsh, di, hasSpan: false, bearingSpan: null, spanOffset: null, mountType: null, bearingIds: null, shaftBearings, mode, source: 'planetary_default', warning: null };
+  }
+  return {
+    dsh,
+    di,
+    hasSpan: false,
+    bearingSpan: null,
+    spanOffset: null,
+    mountType: null,
+    bearingIds: null,
+    shaftBearings,
+    mode,
+    source: 'insufficient_brg',
+    warning: `"${gear.name}" on "${shaft?.name || 'shaft'}" has only ${shaftBearings.length} supporting bearing${shaftBearings.length === 1 ? '' : 's'} — add a 2nd bearing, enter manual mounting span, or choose Use ISO Defaults.`
+  };
+}
+
 export function createElement(type, overrides = {}) {
   const base = {
     id: nextId(type),
@@ -177,6 +558,10 @@ export function createElement(type, overrides = {}) {
         bearingType: 'deep_groove', // 'deep_groove' | 'angular_contact' | 'tapered_roller' | 'cylindrical_roller' | 'spherical_roller' | 'thrust'
         arrangement: 'locating', // 'locating' | 'floating'
         contactDir: 1, // +1 or -1 for angular/tapered thrust direction
+        innerRaceType: 'shaft', // 'shaft' | 'housing'
+        innerRaceShaftId: null, // null -> parent shaftId; or another shaft's id
+        outerRaceType: null, // null (auto: 'gear' if mountedGearId else 'housing') | 'housing' | 'shaft' | 'gear'
+        outerRaceShaftId: null, // when outerRaceType === 'shaft', null -> parent shaftId; or another shaft's id
         mountedGearId: null, // optional gear ID if bearing outer ring seats inside a gear bore instead of housing
         width: 24,
         od: 90,
@@ -198,7 +583,13 @@ export function createElement(type, overrides = {}) {
         hand: 'RH', // 'RH' | 'LH' | 'NONE'
         toothType: 'helical', // 'spur' | 'helical' | 'double_helical'
         faceWidth: 36,
+        materialQuality: 'MQ',
         bore: 0, // 0 = direct on shaft; >0 = explicit gear bore diameter (mm)
+        mountingMode: 'auto', // 'auto' | 'manual' | 'default'
+        supportBearingIds: null, // optional [idA, idB] override when shaft has 3+ bearings
+        manualBearingSpan: null,
+        manualSpanOffset: null,
+        manualMountType: 'symmetric',
         meshId: null,
         detailedPayload: null,
         ...overrides
@@ -216,9 +607,15 @@ export function createElement(type, overrides = {}) {
         hand: 'LH', // 'LH' | 'RH' | 'NONE'
         toothType: 'spiral', // 'straight' | 'spiral' | 'zerol'
         faceWidth: 38,
+        materialQuality: 'MQ',
         bore: 0, // 0 = direct on shaft; >0 = explicit gear bore diameter (mm)
         shaftAngle: 90,
         coneSide: 1, // +1 or -1 visual cone facing direction along shaft
+        mountingMode: 'auto', // 'auto' | 'manual' | 'default'
+        supportBearingIds: null,
+        manualBearingSpan: null,
+        manualSpanOffset: null,
+        manualMountType: 'symmetric',
         meshId: null,
         detailedPayload: null,
         ...overrides
@@ -228,7 +625,7 @@ export function createElement(type, overrides = {}) {
       return {
         ...base,
         hubConnection: 'fixed', // 'fixed' | 'free' (clutchable)
-        controlMode: 'power_speed', // 'power_speed' | 'speed_variator' (bi-directional MG / Hydrostat)
+        controlMode: 'power_speed', // 'power_speed' | 'speed_variator' | 'power_assist' (follows shaft speed, e.g. MG2)
         powerKW: 45,
         speedRPM: 1500,
         direction: 1, // +1 CW, -1 CCW
@@ -369,6 +766,11 @@ export function createPlanetaryStage({
   fixedMember = 'ring', // 'ring' | 'sun' | 'carrier'
   Kgamma = 1.1, // ISO 6336-1 mesh load-sharing factor
   efficiency = 0.98,
+  carrierAxialOffset = null, // signed mm from planetary midplane X_stage to carrier flange (null = auto: +(fw/2 + 10))
+  carrierAttachZ = null, // mm along carrier shaft where carrier flange attaches (null = auto: 0 or shaft end)
+  carrierPlateOD = null, // mm (null = auto from orbit radius & pin diameter)
+  carrierPlateID = null, // mm (null = auto-inherit carrier shaft idBore at carrierAttachZ)
+  carrierPlateThickness = null, // mm (null = default 7 mm)
   detailedPayload = null
 } = {}) {
   return {
@@ -385,6 +787,11 @@ export function createPlanetaryStage({
     fixedMember,
     Kgamma,
     efficiency,
+    carrierAxialOffset,
+    carrierAttachZ,
+    carrierPlateOD,
+    carrierPlateID,
+    carrierPlateThickness,
     detailedPayload
   };
 }
@@ -462,7 +869,7 @@ export function needsSimultaneousKinematics(project) {
   if (stages.length > 1) return true;
   if (stages.some((st) => st.fixedMember === 'none')) return true;
   const els = project.elements || [];
-  if (els.some((e) => e.type === 'power_input' && e.controlMode === 'speed_variator')) return true;
+  if (els.some((e) => e.type === 'power_input' && (e.controlMode === 'speed_variator' || e.controlMode === 'power_assist'))) return true;
   if (els.some((e) => e.type === 'power_output' && e.loadMode === 'fixed_torque')) return true;
   return false;
 }
@@ -479,6 +886,172 @@ export function getPitchDiameter(el) {
     return mn * z;
   }
   return 60;
+}
+
+/**
+ * Return all meshes in `project` that reference `gearId` (supports multi-mesh gears:
+ * idlers, power-split pinions, power-merging wheels, etc.).
+ */
+export function getGearMeshes(project, gearId) {
+  if (!project || !gearId) return [];
+  return (project.meshes || []).filter((m) => m.gear1Id === gearId || m.gear2Id === gearId);
+}
+
+/**
+ * Reorder the 2D SVG `drawOrder` of an element or shaft without mutating its array index
+ * (so B#/G#/S# numbering never changes).
+ * `action`: 'back' | 'backward' | 'forward' | 'front'
+ * Optional `overlappingIds` (Set<string>) lets 'backward'/'forward' step directly past
+ * the nearest overlapping neighbor so a single click has an immediate visible effect.
+ */
+export function reorderItemDrawOrder(project, kind, targetId, action, overlappingIds = null) {
+  const list = kind === 'shaft' ? project?.shafts : project?.elements;
+  if (!Array.isArray(list) || list.length < 2) return false;
+
+  const ordered = list
+    .map((item, idx) => ({ item, idx, order: Number(item.drawOrder) || 0 }))
+    .sort((a, b) => a.order - b.order || a.idx - b.idx);
+
+  const pos = ordered.findIndex((o) => o.item.id === targetId);
+  if (pos < 0) return false;
+
+  let newPos = pos;
+  if (action === 'back') {
+    newPos = 0;
+  } else if (action === 'front') {
+    newPos = ordered.length - 1;
+  } else if (action === 'backward') {
+    if (pos === 0) return false;
+    newPos = pos - 1;
+    if (overlappingIds && overlappingIds.size > 0) {
+      for (let i = pos - 1; i >= 0; i -= 1) {
+        if (overlappingIds.has(ordered[i].item.id)) {
+          newPos = i;
+          break;
+        }
+      }
+    }
+  } else if (action === 'forward') {
+    if (pos === ordered.length - 1) return false;
+    newPos = pos + 1;
+    if (overlappingIds && overlappingIds.size > 0) {
+      for (let i = pos + 1; i < ordered.length; i += 1) {
+        if (overlappingIds.has(ordered[i].item.id)) {
+          newPos = i;
+          break;
+        }
+      }
+    }
+  }
+
+  if (newPos === pos) return false;
+  const [moved] = ordered.splice(pos, 1);
+  ordered.splice(newPos, 0, moved);
+  ordered.forEach((entry, i) => {
+    entry.item.drawOrder = i;
+  });
+  return true;
+}
+
+/**
+ * Given a starting gear ID, traverse all connected cylindrical meshes (BFS) and return
+ * `{ gearIds: Set<string>, meshIds: Set<string>, parityByGearId: Map<string, 0|1> }`
+ * where `parityByGearId` gives the alternating-hand parity (0 = same as seed, 1 = opposite hand
+ * for external meshes; same parity for internal meshes).
+ */
+export function getConnectedCylindricalTrain(project, seedGearId) {
+  const gearIds = new Set();
+  const meshIds = new Set();
+  const parityByGearId = new Map();
+  if (!project || !seedGearId) return { gearIds, meshIds, parityByGearId };
+
+  const elementsById = new Map((project.elements || []).map((e) => [e.id, e]));
+  const cylMeshes = (project.meshes || []).filter((m) => m.meshType === 'cylindrical');
+
+  gearIds.add(seedGearId);
+  parityByGearId.set(seedGearId, 0);
+  const queue = [seedGearId];
+
+  while (queue.length > 0) {
+    const currId = queue.shift();
+    const currParity = parityByGearId.get(currId) ?? 0;
+    const currEl = elementsById.get(currId);
+    for (const m of cylMeshes) {
+      if (m.gear1Id !== currId && m.gear2Id !== currId) continue;
+      meshIds.add(m.id);
+      const nextId = m.gear1Id === currId ? m.gear2Id : m.gear1Id;
+      if (!nextId || gearIds.has(nextId)) continue;
+      const nextEl = elementsById.get(nextId);
+      const isInternal = currEl?.gearRole === 'internal' || currEl?.gearRole === 'ring'
+        || nextEl?.gearRole === 'internal' || nextEl?.gearRole === 'ring';
+      gearIds.add(nextId);
+      parityByGearId.set(nextId, isInternal ? currParity : (1 - currParity));
+      queue.push(nextId);
+    }
+  }
+
+  return { gearIds, meshIds, parityByGearId };
+}
+
+/**
+ * Analyze solved mesh results to detect:
+ *  - Idler gears (1+ incoming mesh AND 1+ outgoing mesh -> reversed root bending Y_M = 0.7 per ISO 6336-3)
+ *  - Multi-mesh gears (power-split pinions / merging wheels -> N contacts per rev for Z_NT / Y_NT)
+ * Annotates each mesh result in-place and returns `Map<gearId, stats>`.
+ */
+export function annotateGearMeshStats(meshResults) {
+  const statsById = new Map();
+  const ensure = (gid) => {
+    if (!gid) return null;
+    if (!statsById.has(gid)) {
+      statsById.set(gid, {
+        gearId: gid,
+        incomingCount: 0,
+        outgoingCount: 0,
+        totalMeshes: 0,
+        isIdler: false,
+        contactsPerRev: 1,
+        YM: 1.0
+      });
+    }
+    return statsById.get(gid);
+  };
+
+  for (const mr of meshResults || []) {
+    const d1 = ensure(mr.driverId);
+    const d2 = ensure(mr.drivenId);
+    if (d1) {
+      d1.outgoingCount += 1;
+      d1.totalMeshes += 1;
+    }
+    if (d2) {
+      d2.incomingCount += 1;
+      d2.totalMeshes += 1;
+    }
+  }
+
+  for (const st of statsById.values()) {
+    st.isIdler = st.incomingCount >= 1 && st.outgoingCount >= 1;
+    // Standard 1-in/1-out idler loads opposite flanks once per rev each (reversed bending YM = 0.7).
+    // Power-split pinion driving N meshes loads the same flank N times per rev.
+    st.contactsPerRev = st.isIdler
+      ? Math.max(1, st.incomingCount, st.outgoingCount)
+      : Math.max(1, st.totalMeshes);
+    st.YM = st.isIdler ? 0.7 : 1.0;
+  }
+
+  for (const mr of meshResults || []) {
+    const s1 = statsById.get(mr.driverId);
+    const s2 = statsById.get(mr.drivenId);
+    mr.driverIsIdler = Boolean(s1?.isIdler);
+    mr.drivenIsIdler = Boolean(s2?.isIdler);
+    mr.driverContactsPerRev = s1?.contactsPerRev || 1;
+    mr.drivenContactsPerRev = s2?.contactsPerRev || 1;
+    mr.driverYM = s1?.YM ?? 1.0;
+    mr.drivenYM = s2?.YM ?? 1.0;
+  }
+
+  return statsById;
 }
 
 /**
@@ -620,37 +1193,154 @@ export function validateProject(project) {
       warnings.push(`"${el.name}" Fixed Load Torque (${el.loadTorqueNm}) must be >= 0 N·m.`);
     }
 
-    // Bearing diameter compatibility checks (bore vs shaft OD, and OD vs associated gear bore)
+    // Bearing race mating & diameter compatibility checks (inner race bore & outer race OD)
     if (el.type === 'bearing') {
-      const shaftOD = getShaftDiameterAt(s, z);
+      const { inner, outer } = getBearingRaceTargets(el, project);
       const brgBore = Number(el.bore) || 0;
       const brgOD = Number(el.od) || 0;
-      if (Math.abs(brgBore - shaftOD) > 0.5) {
-        warnings.push(`"${el.name}" bore Ø${brgBore.toFixed(1)} mm does not match "${s.name}" diameter Ø${shaftOD.toFixed(1)} mm at z=${z.toFixed(1)} mm.`);
+
+      if (inner.kind === 'housing' && outer.kind === 'housing') {
+        warnings.push(`"${el.name}" has both inner and outer races mated to Housing — at least one race must mate to a shaft or gear.`);
+      } else if (inner.kind === 'shaft' && outer.kind === 'shaft' && inner.shaftId === outer.shaftId) {
+        warnings.push(`"${el.name}" has both inner and outer races mated to the same shaft "${inner.label}" (zero relative motion).`);
       }
-      if (el.mountedGearId) {
-        const gear = elementsById.get(el.mountedGearId);
-        if (gear) {
-          const gBore = Number(gear.bore) || 0;
-          if (gBore <= 0) {
-            warnings.push(`"${el.name}" is associated with "${gear.name}", which has no bore diameter set (expected Ø${brgOD.toFixed(1)} mm).`);
-          } else if (Math.abs(brgOD - gBore) > 0.5) {
-            warnings.push(`"${el.name}" OD Ø${brgOD.toFixed(1)} mm does not match "${gear.name}" bore Ø${gBore.toFixed(1)} mm.`);
-          }
+
+      // Consistency: at least one race must mate to the bearing's Mounted Shaft, and any inter-shaft race must be coaxial
+      const innerOnMounted = inner.kind === 'shaft' && inner.shaftId === s.id;
+      const outerOnMounted = (outer.kind === 'shaft' && outer.shaftId === s.id)
+        || (outer.kind === 'gear' && outer.gear?.shaftId === s.id);
+      if (!innerOnMounted && !outerOnMounted) {
+        warnings.push(`"${el.name}" is mounted on "${s.name}", but neither race mates to "${s.name}".`);
+      }
+      if (inner.kind === 'shaft' && inner.shaft && !areShaftsCoaxial(s, inner.shaft)) {
+        warnings.push(`"${el.name}" inner race shaft "${inner.shaft.name}" is not coaxial with mounted shaft "${s.name}".`);
+      }
+      if (outer.kind === 'shaft' && outer.shaft && !areShaftsCoaxial(s, outer.shaft)) {
+        warnings.push(`"${el.name}" outer race shaft "${outer.shaft.name}" is not coaxial with mounted shaft "${s.name}".`);
+      }
+
+      if (inner.kind === 'shaft' && inner.shaft) {
+        if (Math.abs(brgBore - inner.diameter) > 0.5) {
+          warnings.push(`"${el.name}" inner race bore Ø${brgBore.toFixed(1)} mm does not match "${inner.shaft.name}" OD Ø${inner.diameter.toFixed(1)} mm at z=${inner.zAt.toFixed(1)} mm.`);
+        }
+      }
+
+      if (outer.kind === 'shaft' && outer.shaft) {
+        if (outer.diameter <= 0) {
+          warnings.push(`"${el.name}" outer race is mated to "${outer.shaft.name}", which is solid (no internal bore; expected ID Ø${brgOD.toFixed(1)} mm).`);
+        } else if (Math.abs(brgOD - outer.diameter) > 0.5) {
+          warnings.push(`"${el.name}" outer race OD Ø${brgOD.toFixed(1)} mm does not match "${outer.shaft.name}" internal bore Ø${outer.diameter.toFixed(1)} mm at z=${outer.zAt.toFixed(1)} mm.`);
+        }
+      } else if (outer.kind === 'gear' && outer.gear) {
+        if (outer.diameter <= 0) {
+          warnings.push(`"${el.name}" outer race is mated to "${outer.gear.name}", which has no bore diameter set (expected Ø${brgOD.toFixed(1)} mm).`);
+        } else if (Math.abs(brgOD - outer.diameter) > 0.5) {
+          warnings.push(`"${el.name}" outer race OD Ø${brgOD.toFixed(1)} mm does not match "${outer.gear.name}" bore Ø${outer.diameter.toFixed(1)} mm.`);
         }
       }
     }
 
-    // Gear explicit bore check when no bearing is associated with that gear
-    if ((el.type === 'cylindrical_gear' || el.type === 'bevel_gear') && Number(el.bore) > 0) {
-      const hasGearBearing = (project.elements || []).some(
-        (b) => b.type === 'bearing' && b.mountedGearId === el.id
-      );
-      if (!hasGearBearing) {
+    // Segment diameter-step straddle check for bearings & external gears
+    const checkStraddle = (el.type === 'bearing')
+      || (el.type === 'cylindrical_gear' && el.gearRole !== 'ring' && el.gearRole !== 'internal')
+      || (el.type === 'bevel_gear');
+    if (checkStraddle && w > 0 && Array.isArray(s.segments) && s.segments.length > 1) {
+      const segInfo = getShaftSegmentAt(s, z);
+      const prevSeg = segInfo.index > 0 ? s.segments[segInfo.index - 1] : null;
+      const nextSeg = segInfo.index < s.segments.length - 1 ? s.segments[segInfo.index + 1] : null;
+      const crossLeft = prevSeg && Math.abs((Number(prevSeg.od) || 40) - segInfo.od) > 0.5 && zLeft < segInfo.zStart - 0.5;
+      const crossRight = nextSeg && Math.abs((Number(nextSeg.od) || 40) - segInfo.od) > 0.5 && zRight > segInfo.zEnd + 0.5;
+      if (crossLeft || crossRight) {
+        warnings.push(`"${el.name}" span [${zLeft.toFixed(1)}, ${zRight.toFixed(1)} mm] straddles a shaft diameter step on "${s.name}" (Segment #${segInfo.index + 1}: ${segInfo.zStart.toFixed(0)}–${segInfo.zEnd.toFixed(0)} mm). Snap or reposition inside one segment.`);
+      }
+    }
+
+    // Gear bore / integral shaft-OD compatibility & ISO mounting geometry checks
+    if (el.type === 'cylindrical_gear' || el.type === 'bevel_gear') {
+      const mg = computeGearMountingGeometry(el, project);
+      if (mg.warning) warnings.push(mg.warning);
+      if (el.hubConnection === 'integral') {
+        const blank = getIntegralBlankGeometry(el);
         const shaftOD = getShaftDiameterAt(s, z);
-        if (Math.abs(Number(el.bore) - shaftOD) > 0.5) {
-          warnings.push(`"${el.name}" bore Ø${Number(el.bore).toFixed(1)} mm does not match "${s.name}" diameter Ø${shaftOD.toFixed(1)} mm (associate a bearing or match shaft diameter).`);
+        if (blank && shaftOD > blank.rootDia + 0.5) {
+          warnings.push(`"${el.name}" is Integral, but "${s.name}" diameter Ø${shaftOD.toFixed(1)} mm exceeds gear root diameter Ø${blank.rootDia.toFixed(1)} mm.`);
         }
+      } else if (Number(el.bore) > 0) {
+        const hasGearBearing = (project.elements || []).some(
+          (b) => b.type === 'bearing' && b.mountedGearId === el.id
+        );
+        if (!hasGearBearing) {
+          const shaftOD = getShaftDiameterAt(s, z);
+          if (Math.abs(Number(el.bore) - shaftOD) > 0.5) {
+            warnings.push(`"${el.name}" bore Ø${Number(el.bore).toFixed(1)} mm does not match "${s.name}" diameter Ø${shaftOD.toFixed(1)} mm (associate a bearing or match shaft diameter).`);
+          }
+        }
+      }
+    }
+  }
+
+  // Check mesh shaft-angle compatibility (cylindrical = parallel, bevel = intersecting)
+  for (const m of project.meshes || []) {
+    const g1 = elementsById.get(m.gear1Id);
+    const g2 = elementsById.get(m.gear2Id);
+    const s1 = g1 ? shaftsById.get(g1.shaftId) : null;
+    const s2 = g2 ? shaftsById.get(g2.shaftId) : null;
+    if (!s1 || !s2) continue;
+    const diff = computeShaftAngleDiffDeg(s1, s2);
+    const parallelErr = Math.min(diff, Math.abs(180 - diff));
+    if (m.meshType === 'cylindrical' && parallelErr > 0.5) {
+      warnings.push(`${m.name}: Cylindrical gears require parallel shafts, but "${s1.name}" (${getShaftAngle2D(s1)}°) and "${s2.name}" (${getShaftAngle2D(s2)}°) differ by ${parallelErr.toFixed(1)}°.`);
+    } else if (m.meshType === 'bevel') {
+      const sigma = computeBevelShaftAngle(s1, s2, g1, g2);
+      if (sigma < 10 || sigma > 170) {
+        warnings.push(`${m.name}: Bevel gears require intersecting (non-parallel) shafts, but "${s1.name}" (${getShaftAngle2D(s1)}°) and "${s2.name}" (${getShaftAngle2D(s2)}°) have included shaft angle Σ=${sigma.toFixed(1)}°.`);
+      }
+    }
+
+    // Check cylindrical mesh macrogeometry consistency (crucial in multi-gear / idler trains)
+    if (m.meshType === 'cylindrical' && g1 && g2) {
+      const mn1 = Number(g1.module) || 0;
+      const mn2 = Number(g2.module) || 0;
+      if (mn1 > 0 && mn2 > 0 && Math.abs(mn1 - mn2) > 0.01) {
+        warnings.push(`${m.name}: Module mismatch between "${g1.name}" (m_n=${mn1} mm) and "${g2.name}" (m_n=${mn2} mm).`);
+      }
+      const alpha1 = Number(g1.pressureAngle ?? 20);
+      const alpha2 = Number(g2.pressureAngle ?? 20);
+      if (Math.abs(alpha1 - alpha2) > 0.05) {
+        warnings.push(`${m.name}: Pressure angle mismatch between "${g1.name}" (α_n=${alpha1}°) and "${g2.name}" (α_n=${alpha2}°).`);
+      }
+      const b1 = Math.abs(Number(g1.helixAngle) || 0);
+      const b2 = Math.abs(Number(g2.helixAngle) || 0);
+      if (Math.abs(b1 - b2) > 0.1) {
+        warnings.push(`${m.name}: Helix angle mismatch between "${g1.name}" (β=${b1}°) and "${g2.name}" (β=${b2}°).`);
+      }
+      const isInternal = g1.gearRole === 'internal' || g1.gearRole === 'ring'
+        || g2.gearRole === 'internal' || g2.gearRole === 'ring';
+      if (b1 > 0.5 && b2 > 0.5 && g1.toothType === 'helical' && g2.toothType === 'helical') {
+        const h1 = g1.hand || 'RH';
+        const h2 = g2.hand || 'LH';
+        if (!isInternal && (h1 === 'RH' || h1 === 'LH') && (h2 === 'RH' || h2 === 'LH') && h1 === h2) {
+          warnings.push(`${m.name}: External helical gears "${g1.name}" and "${g2.name}" both have ${h1} hand — meshing external helical gears must have opposite hands (alternating RH/LH along idler trains).`);
+        }
+      }
+    }
+  }
+
+  // Warn when a shaft without any bevel gear is angled differently from other non-bevel shafts
+  const shaftsWithBevel = new Set(
+    (project.elements || []).filter((e) => e.type === 'bevel_gear' && e.shaftId).map((e) => e.shaftId)
+  );
+  const nonBevelShafts = (project.shafts || []).filter((s) => !shaftsWithBevel.has(s.id));
+  if (nonBevelShafts.length > 1) {
+    const refShaft = nonBevelShafts[0];
+    const refAng = getShaftAngle2D(refShaft);
+    for (let i = 1; i < nonBevelShafts.length; i += 1) {
+      const s = nonBevelShafts[i];
+      const ang = getShaftAngle2D(s);
+      const diff = computeShaftAngleDiffDeg(refShaft, s);
+      const parallelErr = Math.min(diff, Math.abs(180 - diff));
+      if (parallelErr > 0.5) {
+        warnings.push(`"${s.name}" is angled at ${ang}° (differs from "${refShaft.name}" at ${refAng}°) with no bevel gear mounted — cylindrical gears require parallel shafts.`);
       }
     }
   }
@@ -662,7 +1352,7 @@ export function validateProject(project) {
     const ring = project.elements.find((e) => e.id === stage.ringElementId);
     if (sun && planet && ring) {
       const expectedRing = sun.teeth + 2 * planet.teeth;
-      if (Math.abs(ring.teeth - expectedRing) > 1) {
+      if (Math.abs(ring.teeth - expectedRing) > 2) {
         warnings.push(`${stage.name}: z_r (${ring.teeth}) ≠ z_s + 2·z_p (${expectedRing}) — check profile shift or tooth counts.`);
       }
       if ((sun.teeth + ring.teeth) % stage.numPlanets !== 0) {

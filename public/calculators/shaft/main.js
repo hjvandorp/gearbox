@@ -37,6 +37,8 @@
     },
     feaStations: null,
     mountedMarkers: [],
+    integralFeatures: [],
+    integralEdgesById: {},
     lastResult: null
   };
 
@@ -187,18 +189,23 @@
     body.innerHTML = state.segments.map((seg, i) => {
       const lBadge = formatEdgeBadge(seg, 'left');
       const rBadge = formatEdgeBadge(seg, 'right');
+      const isInt = Boolean(seg.isIntegral);
+      const rowStyle = isInt ? 'background:rgba(255,128,13,0.10);' : '';
+      const labelCell = isInt
+        ? `<span style="font-weight:700;color:#b34d00;font-size:10.5px;" title="Integral gear blank (${seg.integralName}) — Length & OD driven by gear">${seg.integralCode || 'INT'}</span>`
+        : `${i + 1}`;
       return `
-        <tr data-idx="${i}">
-          <td>${i + 1}</td>
-          <td><input type="number" step="5" min="5" data-f="length" value="${seg.length}" /></td>
-          <td><input type="number" step="1" min="6" data-f="od" value="${seg.od}" /></td>
+        <tr data-idx="${i}" style="${rowStyle}">
+          <td>${labelCell}</td>
+          <td><input type="number" step="5" min="5" data-f="length" value="${seg.length}" ${isInt ? 'disabled title="Driven by integral component face width"' : ''} /></td>
+          <td><input type="number" step="1" min="6" data-f="od" value="${seg.od}" ${isInt ? 'disabled title="Driven by integral component blank OD (tip diameter)"' : ''} /></td>
           <td><button type="button" class="edge-pill ${lBadge.isDin ? 'is-din' : ''}" data-edit-edge="left">${lBadge.text}</button></td>
           <td><button type="button" class="edge-pill ${rBadge.isDin ? 'is-din' : ''}" data-edit-edge="right">${rBadge.text}</button></td>
           <td>
             <div class="row-btns">
-              <button type="button" class="btn btn-xs" data-mv="-1" ${i === 0 ? 'disabled' : ''}>▲</button>
-              <button type="button" class="btn btn-xs" data-mv="1" ${i === n - 1 ? 'disabled' : ''}>▼</button>
-              <button type="button" class="btn btn-xs btn-danger" data-del="1" ${n <= 1 ? 'disabled' : ''}>×</button>
+              <button type="button" class="btn btn-xs" data-mv="-1" ${(i === 0 || isInt) ? 'disabled' : ''}>▲</button>
+              <button type="button" class="btn btn-xs" data-mv="1" ${(i === n - 1 || isInt) ? 'disabled' : ''}>▼</button>
+              <button type="button" class="btn btn-xs btn-danger" data-del="1" ${(n <= 1 || isInt) ? 'disabled' : ''}>×</button>
             </div>
           </td>
         </tr>
@@ -555,15 +562,9 @@
     const svg = $('shaft-svg');
     const L = Math.max(20, res.totalLen);
     const maxOD = Math.max(20, ...state.segments.map((s) => Number(s.od) || 40));
-    const dimFontSize = Math.max(6.5, maxOD * 0.15);
+    const dimFontSize = Math.max(6.5, maxOD * 0.14);
     const dimLineY = maxOD / 2 + Math.max(16, maxOD * 0.24);
     const dimTextY = dimLineY + dimFontSize * 1.3;
-    const padX = Math.max(28, L * 0.12);
-    const padY = Math.max(36, dimTextY - maxOD / 2 + dimFontSize * 0.8);
-
-    defaultViewBox = { x: -padX, y: -(maxOD / 2 + padY), w: L + padX * 2, h: maxOD + padY * 2 };
-    if (!viewBox) viewBox = { ...defaultViewBox };
-    applyViewBox();
 
     const upperPath = buildExternalHalfPath(state.segments, -1);
     const lowerPath = buildExternalHalfPath(state.segments, +1);
@@ -571,17 +572,75 @@
     const cdLeft = buildCenterDrillSVG('left', state.centerDrills.left, L);
     const cdRight = buildCenterDrillSVG('right', state.centerDrills.right, L);
 
-    const rBub = Math.max(4.8, maxOD * 0.12);
-    const markerSVG = (state.mountedMarkers || []).map((m, idx) => {
-      const code = m.code || String(idx + 1);
+    // Subtle root-diameter reference lines & in-blank label (placed inside the clean unhatched lower half
+    // so it never competes with the top callout bubbles!)
+    let zIntAcc = 0;
+    const integralOverlaySVG = state.segments.map((seg) => {
+      const segL = Math.max(1, Number(seg.length) || 40);
+      const x0 = zIntAcc;
+      zIntAcc += segL;
+      if (!seg.isIntegral) return '';
+      const rRoot = Math.max(4, (Number(seg.rootDia) || Number(seg.od) || 40) / 2);
+      const blankTxt = `${seg.integralCode || 'INT'} Blank`;
+      // Auto-scale label to fit comfortably inside the blank's width and lower half-height
+      const maxByW = (segL * 0.84) / Math.max(4, blankTxt.length * 0.62);
+      const maxByH = rRoot * 0.42;
+      const lblFont = Math.max(4.2, Math.min(dimFontSize * 0.85, maxByW, maxByH));
+      const lblY = rRoot * 0.56 + lblFont * 0.32;
       return `
-        <g>
-          <line x1="${m.z}" y1="${-(maxOD / 2 + 12)}" x2="${m.z}" y2="${maxOD / 2 + 8}" stroke="#ff800d" stroke-width="0.9" stroke-dasharray="3,2" vector-effect="non-scaling-stroke"/>
-          <rect x="${m.z - rBub * 1.15}" y="${-(maxOD / 2 + 16 + rBub * 0.85)}" width="${rBub * 2.3}" height="${rBub * 1.7}" rx="${rBub * 0.85}" fill="#fff7ed" stroke="#b34d00" stroke-width="1" vector-effect="non-scaling-stroke"/>
-          <text x="${m.z}" y="${-(maxOD / 2 + 16 - rBub * 0.34)}" text-anchor="middle" font-size="${(rBub * 1.05).toFixed(2)}" font-weight="800" fill="#b34d00">${code}</text>
+        <g pointer-events="none">
+          <line x1="${f2(x0)}" y1="${f2(-rRoot)}" x2="${f2(x0 + segL)}" y2="${f2(-rRoot)}" stroke="#b34d00" stroke-width="0.9" stroke-dasharray="3,2" vector-effect="non-scaling-stroke"/>
+          <line x1="${f2(x0)}" y1="${f2(rRoot)}" x2="${f2(x0 + segL)}" y2="${f2(rRoot)}" stroke="#b34d00" stroke-width="0.9" stroke-dasharray="3,2" vector-effect="non-scaling-stroke"/>
+          ${segL >= 14 ? `<text x="${f2(x0 + segL / 2)}" y="${f2(lblY)}" text-anchor="middle" font-size="${f2(lblFont)}" font-weight="700" fill="#b34d00" opacity="0.88">${blankTxt}</text>` : ''}
         </g>
       `;
     }).join('');
+
+    // Collision-free top callout bubble layout:
+    // Computes exact bubble bounding boxes, assigns staggered vertical lanes if adjacent bubbles overlap in X,
+    // and guarantees clearance above maxOD/2 (including integral blanks) + auto-expands viewBox!
+    const rBub = Math.max(4.8, Math.min(11, maxOD * 0.11));
+    const bubHalfH = rBub * 0.85;
+    const lanePitch = bubHalfH * 2 + Math.max(4, rBub * 0.45);
+    const baseBubCenterY = -(maxOD / 2 + Math.max(12, rBub * 1.35) + bubHalfH);
+
+    const sortedMarkers = (state.mountedMarkers || [])
+      .map((m, idx) => {
+        const code = m.code || String(idx + 1);
+        const halfW = Math.max(rBub * 1.15, (code.length * rBub * 0.58) + rBub * 0.45);
+        return { m, idx, code, x: Number(m.z) || 0, halfW };
+      })
+      .sort((a, b) => a.x - b.x);
+
+    const laneRightEdges = []; // tracks occupied rightmost X in each horizontal lane
+    const placedMarkers = sortedMarkers.map((item) => {
+      const gap = Math.max(3, rBub * 0.4);
+      let lane = 0;
+      while (lane < laneRightEdges.length && item.x - item.halfW < laneRightEdges[lane] + gap) {
+        lane += 1;
+      }
+      laneRightEdges[lane] = item.x + item.halfW;
+      const cy = baseBubCenterY - lane * lanePitch;
+      return { ...item, lane, cy };
+    });
+
+    const topMostY = placedMarkers.length > 0
+      ? Math.min(...placedMarkers.map((p) => p.cy - bubHalfH)) - Math.max(10, rBub)
+      : -(maxOD / 2 + 24);
+    const bottomMostY = dimTextY + dimFontSize * 0.9;
+    const padX = Math.max(28, L * 0.12);
+
+    defaultViewBox = { x: -padX, y: topMostY, w: L + padX * 2, h: bottomMostY - topMostY };
+    if (!viewBox) viewBox = { ...defaultViewBox };
+    applyViewBox();
+
+    const markerSVG = placedMarkers.map((p) => `
+      <g>
+        <line x1="${f2(p.x)}" y1="${f2(p.cy + bubHalfH)}" x2="${f2(p.x)}" y2="${f2(maxOD / 2 + 6)}" stroke="#ff800d" stroke-width="0.9" stroke-dasharray="3,2" vector-effect="non-scaling-stroke"/>
+        <rect x="${f2(p.x - p.halfW)}" y="${f2(p.cy - bubHalfH)}" width="${f2(p.halfW * 2)}" height="${f2(bubHalfH * 2)}" rx="${f2(bubHalfH)}" fill="#fff7ed" stroke="#b34d00" stroke-width="1" vector-effect="non-scaling-stroke"/>
+        <text x="${f2(p.x)}" y="${f2(p.cy + rBub * 0.36)}" text-anchor="middle" font-size="${(rBub * 1.05).toFixed(2)}" font-weight="800" fill="#b34d00">${p.code}</text>
+      </g>
+    `).join('');
 
     const legendEl = $('shaft-legend');
     if (legendEl) {
@@ -612,6 +671,7 @@
       ${boresSVG}
       ${cdLeft}
       ${cdRight}
+      ${integralOverlaySVG}
       <line x1="${-14}" y1="0" x2="${L + 14}" y2="0" stroke="#475569" stroke-width="1" stroke-dasharray="10,3,2,3" vector-effect="non-scaling-stroke"/>
       ${markerSVG}
       <!-- Total Length Dimension (guaranteed font-scaled clearance below line) -->
@@ -723,27 +783,57 @@
       state.name = data.label;
       $('project-name').value = data.label;
     }
-    if (data.payload?.shaftState) {
-      const saved = data.payload.shaftState;
-      if (saved.materialId) { state.materialId = saved.materialId; $('material-preset').value = saved.materialId; }
-      if (Array.isArray(saved.segments) && saved.segments.length) state.segments = JSON.parse(JSON.stringify(saved.segments));
-      if (Array.isArray(saved.bores)) state.bores = JSON.parse(JSON.stringify(saved.bores));
-      if (saved.centerDrills) state.centerDrills = JSON.parse(JSON.stringify(saved.centerDrills));
+
+    const saved = data.payload?.shaftState || null;
+    if (saved?.materialId) {
+      state.materialId = saved.materialId;
+      $('material-preset').value = saved.materialId;
+    }
+    if (saved?.integralEdgesById) {
+      state.integralEdgesById = JSON.parse(JSON.stringify(saved.integralEdgesById));
+    } else {
+      state.integralEdgesById = {};
+    }
+
+    let baseSegs = null;
+    if (data.geometry?.segments?.length) {
+      const savedBase = Array.isArray(saved?.baseSegments) ? saved.baseSegments : (Array.isArray(saved?.segments) ? saved.segments : null);
+      baseSegs = data.geometry.segments.map((s, idx, arr) => {
+        const sb = savedBase && savedBase.length === arr.length ? savedBase[idx] : null;
+        return {
+          id: s.id,
+          length: Number(s.length) || 50,
+          od: Number(s.od) || 40,
+          idBore: Number(s.idBore) || 0,
+          leftEdge: sb?.leftEdge ?? (idx === 0 ? 'chamfer' : (s.leftEdge || 'fillet')),
+          leftVal: sb?.leftVal ?? s.leftVal ?? 2.0,
+          leftAngle: sb?.leftAngle ?? s.leftAngle ?? 45,
+          leftUndercut: sb?.leftUndercut ?? s.leftUndercut ?? null,
+          rightEdge: sb?.rightEdge ?? (idx === arr.length - 1 ? 'chamfer' : (s.rightEdge || 'fillet')),
+          rightVal: sb?.rightVal ?? s.rightVal ?? 2.0,
+          rightAngle: sb?.rightAngle ?? s.rightAngle ?? 45,
+          rightUndercut: sb?.rightUndercut ?? s.rightUndercut ?? null
+        };
+      });
+    } else if (Array.isArray(saved?.segments) && saved.segments.length) {
+      baseSegs = JSON.parse(JSON.stringify(saved.segments));
+    }
+
+    state.integralFeatures = Array.isArray(data.geometry?.integralFeatures) ? data.geometry.integralFeatures : [];
+    if (baseSegs) {
+      state.segments = root.ShaftEngine.mergeIntegralFeatures(baseSegs, state.integralFeatures, state.integralEdgesById);
+    }
+
+    if (Array.isArray(saved?.bores)) {
+      state.bores = JSON.parse(JSON.stringify(saved.bores));
     } else if (data.geometry?.segments?.length) {
-      state.segments = data.geometry.segments.map((s, idx, arr) => ({
-        length: Number(s.length) || 50,
-        od: Number(s.od) || 40,
-        leftEdge: idx === 0 ? 'chamfer' : (s.leftEdge || 'fillet'),
-        leftVal: s.leftVal ?? 2.0,
-        leftAngle: s.leftAngle ?? 45,
-        rightEdge: idx === arr.length - 1 ? 'chamfer' : (s.rightEdge || 'fillet'),
-        rightVal: s.rightVal ?? 2.0,
-        rightAngle: s.rightAngle ?? 45
-      }));
       const maxId = Math.max(0, ...data.geometry.segments.map((s) => Number(s.idBore) || 0));
       state.bores = maxId > 0
         ? [{ fromEnd: 'left', type: 'through', id: maxId, depth: 0, entryChamfer: 1.5, entryAngle: 45, bottomFillet: 0, drillAngle: 180 }]
         : [];
+    }
+    if (saved?.centerDrills) {
+      state.centerDrills = JSON.parse(JSON.stringify(saved.centerDrills));
     }
 
     if (data.loads?.feaStations) state.feaStations = data.loads.feaStations;

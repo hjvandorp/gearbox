@@ -135,6 +135,7 @@ export function generateGearboxReportHTML(store, svgSnapshot = '') {
   .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #ff800d; padding-bottom: 12px; margin-bottom: 18px; }
   h1 { margin: 0; font-size: 20px; }
   .sub { color: #475569; font-size: 12px; margin-top: 3px; }
+  .proj-desc { margin: 0 0 14px; padding: 9px 12px; background: #f8fafc; border-left: 3px solid #ff800d; border-radius: 0 4px 4px 0; color: #334155; font-size: 12px; line-height: 1.5; white-space: pre-line; }
   .print-btn { background: #ff800d; color: #141517; border: none; border-radius: 4px; padding: 7px 14px; font-weight: 700; cursor: pointer; }
   .kpi-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 18px; }
   .kpi { background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px 10px; }
@@ -160,6 +161,8 @@ export function generateGearboxReportHTML(store, svgSnapshot = '') {
       </div>
       <button class="print-btn no-print" onclick="window.print()">Print / Save PDF</button>
     </div>
+
+    ${project.meta?.description?.trim() ? `<div class="proj-desc">${esc(project.meta.description.trim())}</div>` : ''}
 
     ${allWarnings.map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join('')}
 

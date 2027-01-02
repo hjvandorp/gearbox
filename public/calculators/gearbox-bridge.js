@@ -48,6 +48,7 @@
   const targetKind = params.get('gbxKind') || 'element';
   const channelName = params.get('gbxChannel') || 'gearbox-studio-sync-v1';
   const initialUnits = params.get('gbxUnits');
+  const autoRate = params.get('gbxAutoRate') === '1';
 
   const scriptEl = document.currentScript || document.querySelector('script[data-gbx-calc]');
   const calcType = scriptEl?.dataset?.gbxCalc || 'cylindrical';
@@ -174,6 +175,22 @@
     }
   }
 
+  /**
+   * Exact ISO 286-1 JS9 symmetric tolerance (±IT9/2 in mm) for center distances.
+   */
+  function iso286JS9Mm(dimMm) {
+    const d = Math.max(0, Number(dimMm) || 0);
+    const table = [
+      [3, 25], [6, 30], [10, 36], [18, 43], [30, 52], [50, 62], [80, 74],
+      [120, 87], [180, 100], [250, 115], [315, 130], [400, 140], [500, 155],
+      [630, 175], [800, 200], [1000, 230], [Infinity, 260]
+    ];
+    for (const [maxD, it9Um] of table) {
+      if (d <= maxD) return Math.round((it9Um / 2000) * 1000) / 1000;
+    }
+    return 0.05;
+  }
+
   function applyIncomingData(msg) {
     lastInitData = msg;
     const { payload, geometry, loads, operating, label, unitSystem } = msg;
@@ -213,6 +230,36 @@
         if (Number.isFinite(geometry.workingCenterDistance) && geometry.workingCenterDistance > 0) {
           setInputMetric('aw1', geometry.workingCenterDistance);
         }
+        if (geometry.materialQuality1) setSelectValue('mat-qual-1', geometry.materialQuality1);
+        if (geometry.materialQuality2) setSelectValue('mat-qual-2', geometry.materialQuality2);
+        if (geometry.materialQuality3) setSelectValue('mat-qual-3', geometry.materialQuality3);
+
+        // Propagate Gearbox Studio multi-mesh train context (idler YM = 0.7 & multi-mesh contacts/rev)
+        window.__gbxTrainContext = (!geometry.isPlanetary && geometry.trainContext) ? geometry.trainContext : null;
+
+        // Always sync sketcher Mounting Geometry (d_i rim/bore dia, dsh, bearing span l, offset s, symmetric/cantilever)
+        if (geometry.mounting) {
+          [
+            [1, geometry.mounting.g1],
+            [2, geometry.mounting.g2],
+            [3, geometry.mounting.g3]
+          ].forEach(([idx, m]) => {
+            if (!m) return;
+            if (Number.isFinite(m.di) && m.di >= 0) setInputMetric(`di${idx}`, m.di);
+            if (Number.isFinite(m.dsh) && m.dsh > 0) setInputMetric(`dsh-${idx}`, m.dsh);
+            if (m.hasSpan) {
+              if (Number.isFinite(m.bearingSpan) && m.bearingSpan > 0) setInputMetric(`l-span-${idx}`, m.bearingSpan);
+              if (Number.isFinite(m.spanOffset) && m.spanOffset >= 0) setInputMetric(`s-offset-${idx}`, m.spanOffset);
+              if (m.mountType) setSelectValue(`mount-type-${idx}`, m.mountType);
+            } else {
+              // Fall back to calculator defaults when no 2-bearing span is available
+              const lEl = $(`l-span-${idx}`);
+              const sEl = $(`s-offset-${idx}`);
+              if (lEl && !payload?.fields?.[`l-span-${idx}`]) lEl.value = '';
+              if (sEl && !payload?.fields?.[`s-offset-${idx}`]) sEl.value = '';
+            }
+          });
+        }
 
         // Pre-populate ISO 53 Profile D, internal shaper defaults, & standard center distance aw1/aw2 when no saved detailedPayload exists yet
         if (!payload?.fields) {
@@ -229,13 +276,44 @@
             setInputMetric('cutter-teeth-3', Math.abs(geometry.z2));
           }
           if (geometry.module && geometry.z1 && geometry.z2) {
+            const mn = Math.max(0.2, Number(geometry.module) || 3);
             const betaRad = ((Math.abs(geometry.helixAngle) || 0) * Math.PI) / 180;
-            const aStd = (geometry.module * (geometry.z1 + geometry.z2)) / (2 * Math.max(0.2, Math.cos(betaRad)));
+            const cosB = Math.max(0.2, Math.cos(betaRad));
+            const aStd = (mn * (Math.abs(geometry.z1) + Math.abs(geometry.z2))) / (2 * cosB);
+            const awEff = (Number.isFinite(geometry.workingCenterDistance) && geometry.workingCenterDistance > 0)
+              ? geometry.workingCenterDistance
+              : aStd;
             if (!Number.isFinite(geometry.workingCenterDistance) || geometry.workingCenterDistance <= 0) {
               setInputMetric('aw1', Number(aStd.toFixed(3)));
             }
             if (geometry.isPlanetary) setInputMetric('aw2', Number(aStd.toFixed(3)));
             if ($('x1') && !$('x1').value) setInputMetric('x1', Number.isFinite(geometry.x1) ? geometry.x1 : 0);
+
+            // Tab 3 first-open defaults: ISO 286 JS9 center distance tolerance, speed-based ISO 1328 quality grade,
+            // diameter-scaled tip tolerance, facewidth tolerance, and module-scaled root allowance.
+            const awTol = iso286JS9Mm(awEff);
+            setInputMetric('aw-tol-1', awTol);
+            if (geometry.isPlanetary) setInputMetric('aw-tol-2', awTol);
+
+            const d1Nom = (Math.abs(geometry.z1) * mn) / cosB;
+            const vt = (Math.PI * d1Nom * Math.abs(Number(loads?.speedRPM) || 0)) / 60000;
+            const isoClass = vt > 15 ? 5 : vt >= 5 ? 6 : 7;
+            const dfAllow = Math.round(Math.max(0.10, 0.04 * mn) * 100) / 100;
+            const teethList = geometry.isPlanetary
+              ? [geometry.z1, geometry.z2, geometry.z3]
+              : [geometry.z1, geometry.z2];
+
+            teethList.forEach((zVal, idx) => {
+              if (!Number.isFinite(Number(zVal)) || Number(zVal) === 0) return;
+              const gi = idx + 1;
+              const dNom = (Math.abs(Number(zVal)) * mn) / cosB;
+              const daTol = Math.round((0.05 + 0.001 * dNom) * 1000) / 1000;
+              setInputMetric(`quality-grade-${gi}`, isoClass);
+              setInputMetric(`tip-alteration-${gi}`, 0);
+              setInputMetric(`da-tol-${gi}`, daTol);
+              setInputMetric(`b-tol-${gi}`, 0.1);
+              setInputMetric(`df-allowance-${gi}`, dfAllow);
+            });
           }
         }
       }
@@ -263,17 +341,103 @@
     } else if (calcType === 'bevel') {
       if (geometry) {
         if (geometry.toothType) setSelectValue('gear-type', geometry.toothType);
-        if (geometry.hand1) setSelectValue('pinion-hand', geometry.hand1 === 'RH' ? 'R' : 'L');
+        if (geometry.hand1) setSelectValue('pinion-hand', geometry.hand1 === 'RH' ? 'RH' : 'LH');
         if (geometry.z1) setInputMetric('z1', geometry.z1);
         if (geometry.z2) setInputMetric('z2', geometry.z2);
         if (geometry.shaftAngle) setInputMetric('sigma', geometry.shaftAngle);
         if (geometry.spiralAngle !== undefined) setInputMetric('beta-m2', geometry.spiralAngle);
         if (geometry.de2) setInputMetric('de2', geometry.de2);
         if (geometry.faceWidth) setInputMetric('b2', geometry.faceWidth);
+        if (geometry.materialQuality1) setSelectValue('mat1-qual', geometry.materialQuality1);
+        if (geometry.materialQuality2) setSelectValue('mat2-qual', geometry.materialQuality2);
+        if (geometry.mounting?.bevelMountingType) {
+          setSelectValue('mounting-type', geometry.mounting.bevelMountingType);
+        }
+
+        // Preload shaft-matched bores, saved blankOpts, & first-open ISO 23509 defaults
+        if (!payload?.fields) {
+          if (Number.isFinite(geometry.bore1) && geometry.bore1 > 0) setInputMetric('bore1', geometry.bore1);
+          if (Number.isFinite(geometry.bore2) && geometry.bore2 > 0) setInputMetric('bore2', geometry.bore2);
+
+          const z1v = Math.max(5, Number(geometry.z1) || 19);
+          const z2v = Math.max(5, Number(geometry.z2) || 53);
+          const de2v = Math.max(10, Number(geometry.de2) || 200);
+          const mEt = de2v / z2v;
+          const b2v = Math.max(4, Number(geometry.faceWidth) || 35);
+          const sigRad = ((Number(geometry.shaftAngle) || 90) * Math.PI) / 180;
+          const d1Est = Math.atan2(Math.sin(sigRad), (z2v / z1v) + Math.cos(sigRad));
+          const d2Est = Math.max(0.05, sigRad - d1Est);
+          const ReEst = de2v / (2 * Math.max(0.15, Math.sin(d2Est)));
+          const Rm2Est = Math.max(10, ReEst - 0.5 * b2v);
+
+          // Backing defaults matching 3D assembly (overridden if mesh.blankOpts has custom values)
+          const defBack1 = Math.round(Math.min(12, Math.max(7, 2.1 * mEt)));
+          const defBack2 = Math.round(Math.max(14, Math.min(26, 3.4 * mEt)));
+          setInputMetric('backing1', defBack1);
+          setInputMetric('backing2', defBack2);
+
+          // Standard Gleason cutter radius rc0 (~1.0 * Rm2, >= 1.15 * b2)
+          if (window.ISO23509?.CUTTER_PRESETS) {
+            const pool = [
+              ...(window.ISO23509.CUTTER_PRESETS.faceMillingInch || []),
+              ...(window.ISO23509.CUTTER_PRESETS.faceMillingMetric || [])
+            ];
+            let bestCutter = pool[0];
+            let bestScore = Infinity;
+            for (const c of pool) {
+              let sc = Math.abs(c.rc0 - Rm2Est) / Math.max(10, Rm2Est);
+              if (c.rc0 < 1.15 * b2v) sc += 10;
+              if (sc < bestScore) { bestScore = sc; bestCutter = c; }
+            }
+            if (bestCutter) setInputMetric('rc0', bestCutter.rc0);
+          }
+
+          // Speed-based ISO 17485 accuracy grade (5 / 6 / 7) & ISO 23509 Annex C.3 recommended backlash
+          const dm1Est = (z1v * mEt) * (Rm2Est / Math.max(1, ReEst));
+          const vtBevel = (Math.PI * dm1Est * Math.abs(Number(loads?.speedRPM) || 0)) / 60000;
+          const isoGrade = vtBevel > 15 ? 5 : vtBevel >= 5 ? 6 : 7;
+          setSelectValue('iso-grade-1', String(isoGrade));
+          setSelectValue('iso-grade-2', String(isoGrade));
+          if (window.ISO23509?.getRecommendedMinBacklashC3) {
+            const jenRec = window.ISO23509.getRecommendedMinBacklashC3(mEt, isoGrade);
+            if (Number.isFinite(jenRec) && jenRec > 0) setInputMetric('backlash-val', Number(jenRec.toFixed(3)));
+          }
+
+          const bo = geometry.blankOpts;
+          if (bo) {
+            if (Number.isFinite(Number(bo.backing1))) setInputMetric('backing1', Number(bo.backing1));
+            if (Number.isFinite(Number(bo.backing2))) setInputMetric('backing2', Number(bo.backing2));
+            if ($('cb-enable-2') && bo.cb2 !== undefined) $('cb-enable-2').checked = Boolean(bo.cb2);
+            if (Number.isFinite(Number(bo.cbDia2))) setInputMetric('cb-dia-2', Number(bo.cbDia2));
+            if (Number.isFinite(Number(bo.flangeThick2))) setInputMetric('flange-thick-2', Number(bo.flangeThick2));
+            if ($('num-holes-2') && Number.isFinite(Number(bo.numHoles2))) $('num-holes-2').value = String(bo.numHoles2);
+            if (Number.isFinite(Number(bo.bcd2))) setInputMetric('bcd-2', Number(bo.bcd2));
+            if (Number.isFinite(Number(bo.holeDia2))) setInputMetric('hole-dia-2', Number(bo.holeDia2));
+          }
+        }
       }
       if (loads) {
         if (Number.isFinite(loads.speedRPM)) setInputMetric('pinion-rpm', Math.abs(loads.speedRPM).toFixed(2));
         if (Number.isFinite(loads.torqueNm)) setInputMetric('pinion-torque', Math.abs(loads.torqueNm).toFixed(2));
+      }
+      if (operating) {
+        const specChk = $('spectrum-enable');
+        const useSpec = Boolean(operating.useLoadSpectrum && Array.isArray(operating.loadSpectrum) && operating.loadSpectrum.length > 0);
+        if (specChk) {
+          specChk.checked = useSpec;
+          specChk.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        if (useSpec && window.BevelApp?.setSpectrumBins) {
+          const lifeH = Math.max(1, Number($('life-hours')?.value) || 10000);
+          const nBase = Math.abs(Number(loads?.speedRPM) || 1500);
+          const tBase = Math.abs(Number(loads?.torqueNm) || 250);
+          const bins = operating.loadSpectrum.map((b) => ({
+            hours: Number(((Number(b.frequency) || 0) * lifeH).toFixed(2)),
+            n1: Number((nBase * (Number(b.speedFactor) || 1)).toFixed(2)),
+            T1: Number((tBase * (Number(b.torqueFactor) || 1)).toFixed(2))
+          }));
+          window.BevelApp.setSpectrumBins(bins);
+        }
       }
     } else if (calcType === 'bearing') {
       if (geometry) {
@@ -287,11 +451,19 @@
         const mapped = classMap[geometry.bearingType];
         if (mapped) {
           setSelectValue('bearing-class', mapped[0]);
-          setTimeout(() => setSelectValue('bearing-subtype', mapped[1]), 10);
+          setTimeout(() => {
+            setSelectValue('bearing-subtype', mapped[1]);
+            if (!payload?.fields && window.BearingApp?.autoSizeInternalGeometry) {
+              window.BearingApp.autoSizeInternalGeometry();
+            }
+          }, 15);
         }
         if (geometry.bore) setInputMetric('bore-d', geometry.bore);
         if (geometry.od) setInputMetric('od-D', geometry.od);
         if (geometry.width) setInputMetric('width-B', geometry.width);
+        if (!mapped && !payload?.fields && window.BearingApp?.autoSizeInternalGeometry) {
+          setTimeout(() => window.BearingApp.autoSizeInternalGeometry(), 20);
+        }
       }
       if (loads) {
         if (Number.isFinite(loads.speedRPM)) setInputMetric('quick-speed', Math.abs(loads.speedRPM).toFixed(1));
@@ -307,25 +479,175 @@
     updateBannerSummary(msg);
     setTimeout(() => {
       triggerCalculate();
-      // For newly opened cylindrical gears/planetary stages, populate blank di1..di4 with the computed
-      // "Recommended diameter to avoid thin rim" (di-rec-1..4) and re-run calculation once.
+      // For newly opened cylindrical gears/planetary stages, populate blank di1..di4,
+      // module-scaled tooth thickness reductions (with >=0.03 mm measurable range),
+      // and optimal measuring ball diameter (dM) & teeth spanned (k), then recalculate.
       if (calcType === 'cylindrical' && !payload?.fields) {
         setTimeout(() => {
-          let filledAny = false;
+          const mn = Math.max(0.2, Number(geometry?.module) || readInputMetric('module', 3));
+          const gearCount = geometry?.isPlanetary ? 3 : 2;
+          const readOutLen = (id) => (window.Units && typeof window.Units.readOutputMetric === 'function')
+            ? window.Units.readOutputMetric(id, 'length')
+            : parseFloat(String($(id)?.textContent || '').replace(/[^0-9.\-]/g, ''));
+
+          let filledPhase1 = false;
           for (let i = 1; i <= 4; i += 1) {
             const inp = $(`di${i}`);
             const rec = $(`di-rec-${i}`);
-            if (!inp || !rec || inp.value) continue;
-            const m = String(rec.textContent || '').match(/([0-9]+(?:\.[0-9]+)?)/);
-            if (m) {
-              inp.value = m[1];
-              inp.dispatchEvent(new Event('input', { bubbles: true }));
-              inp.dispatchEvent(new Event('change', { bubbles: true }));
-              filledAny = true;
+            if (inp && rec && !inp.value) {
+              const m = String(rec.textContent || '').match(/([0-9]+(?:\.[0-9]+)?)/);
+              if (m) {
+                inp.value = m[1];
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+                inp.dispatchEvent(new Event('change', { bubbles: true }));
+                filledPhase1 = true;
+              }
             }
           }
-          if (filledAny) triggerCalculate();
+
+          // Tooth thickness reductions: scale with module & respect sn-min-backlash, enforcing range >= 0.03 mm
+          const snRange = Math.max(0.03, Math.round(0.015 * mn * 100) / 100);
+          for (let i = 1; i <= gearCount; i += 1) {
+            const upEl = $(`sn-tol-upper-${i}`);
+            const loEl = $(`sn-tol-lower-${i}`);
+            if (upEl && loEl && !upEl.value && !loEl.value) {
+              const snMin = readOutLen(`sn-min-backlash-${i}`);
+              const snUpper = Math.ceil(Math.max(Number.isFinite(snMin) ? snMin : 0, 0.025 * mn) * 100) / 100;
+              const snLower = Number((snUpper + snRange).toFixed(3));
+              setInputMetric(`sn-tol-upper-${i}`, snUpper);
+              setInputMetric(`sn-tol-lower-${i}`, snLower);
+              filledPhase1 = true;
+            }
+          }
+
+          if (filledPhase1) triggerCalculate();
+
+          // Phase 2: Iteratively pick valid measuring ball diameter (dM) and teeth spanned (k)
+          setTimeout(() => {
+            const betaDeg = Math.abs(readInputMetric('helix-angle', 0) || 0);
+            const alphaNDeg = readInputMetric('pressure-angle', 20) || 20;
+            const cosB = Math.max(0.2, Math.cos((betaDeg * Math.PI) / 180));
+            const alphaT = Math.atan(Math.tan((alphaNDeg * Math.PI) / 180) / cosB);
+            let filledPhase2 = false;
+
+            for (let i = 1; i <= gearCount; i += 1) {
+              const zVal = Math.round(readInputMetric(`z${i}`, 0) || 0);
+              if (!zVal) continue;
+              const isInternal = zVal < 0;
+              const dNom = (Math.abs(zVal) * mn) / cosB;
+              const daMax = readOutLen(`da-max-${i}-out`);
+              const daMin = readOutLen(`da-min-${i}-out`);
+              const stMin = readOutLen(`st-min-${i}-out`);
+              const stMax = readOutLen(`st-max-${i}-out`);
+              const dbVal = readOutLen(`db${i}-out`);
+              const dFfVal = readOutLen(`dff-${i}-out`);
+              const xeMin = parseFloat($(`xe-min-${i}-out`)?.textContent);
+              const xeMax = parseFloat($(`xe-max-${i}-out`)?.textContent);
+
+              if ($('dm-' + i) && !$('dm-' + i).value && typeof window.calculateDimensionOverBalls === 'function'
+                && Number.isFinite(stMin) && Number.isFinite(stMax) && Number.isFinite(daMax) && Number.isFinite(daMin)) {
+                let dM = Math.max(0.5, Math.round((1.7 * mn) * 2) / 2);
+                let chosenDM = dM;
+                for (let iter = 0; iter < 40; iter += 1) {
+                  const md1 = window.calculateDimensionOverBalls(zVal, dNom, betaDeg, alphaNDeg, stMin, dM);
+                  const md2 = window.calculateDimensionOverBalls(zVal, dNom, betaDeg, alphaNDeg, stMax, dM);
+                  if (md1?.success && md2?.success) {
+                    const mdMinVal = Math.min(md1.value, md2.value);
+                    const mdMaxVal = Math.max(md1.value, md2.value);
+                    const clearsTip = isInternal ? (mdMaxVal < daMin) : (mdMinVal > daMax);
+                    if (clearsTip) { chosenDM = dM; break; }
+                  }
+                  dM = Math.round((dM + 0.5) * 100) / 100;
+                  chosenDM = dM;
+                }
+                setInputMetric(`dm-${i}`, chosenDM);
+                filledPhase2 = true;
+              }
+
+              if (!isInternal && $('k-spanned-' + i) && !$('k-spanned-' + i).value
+                && typeof window.calculateSpanMeasurement === 'function'
+                && typeof window.calculateSpanMeasurementDiameter === 'function'
+                && Number.isFinite(dbVal) && Number.isFinite(dFfVal) && Number.isFinite(daMin)
+                && Number.isFinite(xeMin) && Number.isFinite(xeMax)) {
+                const bGear = Math.max(0, (readInputMetric(`b${i}`, 36) || 36) - 0.1);
+                const kUpper = Math.max(2, Math.floor(0.5 * Math.abs(zVal)));
+                let kValidMin = Infinity;
+                let kValidMax = -Infinity;
+                for (let k = 2; k <= kUpper; k += 1) {
+                  const wk1 = window.calculateSpanMeasurement(mn, alphaNDeg, alphaT, zVal, xeMax, k);
+                  const wk2 = window.calculateSpanMeasurement(mn, alphaNDeg, alphaT, zVal, xeMin, k);
+                  if (wk1?.success && wk2?.success) {
+                    const wkMaxVal = Math.max(wk1.value, wk2.value);
+                    const Wkm = 0.5 * (wk1.value + wk2.value);
+                    const faceOk = typeof window.checkSpanFacewidthFeasibility === 'function'
+                      ? window.checkSpanFacewidthFeasibility(wkMaxVal, betaDeg, alphaT, bGear, 0).isPossible
+                      : true;
+                    if (!faceOk) break;
+                    const dMSpan = window.calculateSpanMeasurementDiameter(dbVal, Wkm, betaDeg, alphaT);
+                    if (dMSpan?.success) {
+                      if (dMSpan.value >= dFfVal && dMSpan.value <= daMin) {
+                        if (k < kValidMin) kValidMin = k;
+                        if (k > kValidMax) kValidMax = k;
+                      } else if (dMSpan.value > daMin) {
+                        break;
+                      }
+                    }
+                  }
+                }
+                if (Number.isFinite(kValidMin) && Number.isFinite(kValidMax) && kValidMin <= kValidMax) {
+                  setInputMetric(`k-spanned-${i}`, Math.ceil(0.5 * (kValidMin + kValidMax)));
+                  filledPhase2 = true;
+                }
+              }
+            }
+            if (filledPhase2) triggerCalculate();
+          }, 80);
         }, 100);
+      }
+      // For newly opened bevel pairs, apply ISO 23509 Annex C tooth proportions & safe max root fillets
+      if (calcType === 'bevel' && !payload?.fields) {
+        setTimeout(() => {
+          const g = window.BevelApp?.getState ? window.BevelApp.getState().geom : null;
+          if (g && window.ISO23509?.getDefaultProportionsAnnexC) {
+            const def = window.ISO23509.getDefaultProportionsAnnexC({
+              gearType: g.inputs.gearType,
+              z1: g.inputs.z1,
+              z2: g.inputs.z2,
+              delta1: g.delta1,
+              delta2: g.delta2,
+              zeta_m: g.zeta_m
+            });
+            if ($('cham')) $('cham').value = def.cham.toFixed(5);
+            if ($('kd')) $('kd').value = def.kd.toFixed(4);
+            if ($('kc')) $('kc').value = def.kc.toFixed(4);
+            if ($('kt')) $('kt').value = def.kt.toFixed(5);
+            if ($('xhm1')) $('xhm1').value = def.xhm1.toFixed(5);
+            if ($('khap')) $('khap').value = def.khap.toFixed(4);
+            if ($('khfp')) $('khfp').value = def.khfp.toFixed(4);
+            if ($('xsmn')) $('xsmn').value = def.xsmn.toFixed(5);
+            triggerCalculate();
+
+            setTimeout(() => {
+              const g2 = window.BevelApp?.getState ? window.BevelApp.getState().geom : null;
+              if (g2?.rootFillet?.pinion && g2?.rootFillet?.wheel) {
+                const safe1 = Math.max(0.05, Number((g2.rootFillet.pinion.maxRadiusRecommended * 0.95).toFixed(3)));
+                const safe2 = Math.max(0.05, Number((g2.rootFillet.wheel.maxRadiusRecommended * 0.95).toFixed(3)));
+                setInputMetric('rho-a01', safe1);
+                setInputMetric('rho-a02', safe2);
+                triggerCalculate();
+              }
+            }, 80);
+          }
+        }, 100);
+      }
+      // For headless batch "Run All Ratings" iframes, auto-commit once calculation & first-open defaults finish
+      if (autoRate) {
+        const isMultiPhaseFirstOpen = (calcType === 'cylindrical' || calcType === 'bevel') && !payload?.fields;
+        const settleDelay = isMultiPhaseFirstOpen ? 280 : 90;
+        setTimeout(() => {
+          triggerCalculate();
+          setTimeout(commitToGearbox, 70);
+        }, settleDelay);
       }
     }, 60);
   }
@@ -351,19 +673,36 @@
         b3: readInputMetric('b3', NaN),
         x1: readInputMetric('x1', NaN),
         x2: readInputMetric('x2', NaN),
+        materialQuality1: $('mat-qual-1')?.value || undefined,
+        materialQuality2: $('mat-qual-2')?.value || undefined,
         workingCenterDistance: readInputMetric('aw1', NaN)
       };
 
-      // Extract S_H and S_F from Mesh 1 rating drawer text
-      const drawerText = $('drawer-content-mesh-1')?.innerText || '';
-      const shMatch = drawerText.match(/S_H[^0-9]*([0-9]+(?:\.[0-9]+)?)/i) || drawerText.match(/Pitting[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
-      const sfMatch = drawerText.match(/S_F[^0-9]*([0-9]+(?:\.[0-9]+)?)/i) || drawerText.match(/Bending[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
-      if (shMatch) ratings.SH = parseFloat(shMatch[1]);
-      if (sfMatch) ratings.SF = parseFloat(sfMatch[1]);
+      // Extract exact governing minimum S_H and S_F directly from structured ISO 6336 results
+      // (covers both gear pairs and multi-mesh planetary stages without fragile DOM regex scraping)
+      const isoList = Array.isArray(window.isoRatingResults) ? window.isoRatingResults : [];
+      if (isoList.length > 0) {
+        const allSH = [];
+        const allSF = [];
+        for (const r of isoList) {
+          if (Number.isFinite(r.SH1)) allSH.push(r.SH1);
+          if (Number.isFinite(r.SH2)) allSH.push(r.SH2);
+          if (Number.isFinite(r.SF1)) allSF.push(r.SF1);
+          if (Number.isFinite(r.SF2)) allSF.push(r.SF2);
+        }
+        if (allSH.length > 0) ratings.SH = Math.min(...allSH);
+        if (allSF.length > 0) ratings.SF = Math.min(...allSF);
+        if (Number.isFinite(isoList[0].SH1)) ratings.SH1 = isoList[0].SH1;
+        if (Number.isFinite(isoList[0].SH2)) ratings.SH2 = isoList[0].SH2;
+        if (Number.isFinite(isoList[0].SF1)) ratings.SF1 = isoList[0].SF1;
+        if (Number.isFinite(isoList[0].SF2)) ratings.SF2 = isoList[0].SF2;
+      }
     } else if (calcType === 'bevel') {
       const z1 = Math.round(readInputMetric('z1', NaN));
       const z2 = Math.round(readInputMetric('z2', NaN));
       const de2 = readInputMetric('de2', NaN);
+      const st = window.BevelApp?.getState ? window.BevelApp.getState() : null;
+      const pinHandRaw = $('pinion-hand')?.value || 'LH';
       geometryOut = {
         z1,
         z2,
@@ -372,10 +711,10 @@
         faceWidth: readInputMetric('b2', NaN),
         shaftAngle: readInputMetric('sigma', 90),
         toothType: $('gear-type')?.value || 'spiral',
-        hand1: $('pinion-hand')?.value === 'R' ? 'RH' : 'LH'
+        hand1: (pinHandRaw === 'RH' || pinHandRaw === 'R') ? 'RH' : 'LH',
+        blankOpts: st?.blankOpts ? { ...st.blankOpts } : null
       };
 
-      const st = window.BevelApp?.getState ? window.BevelApp.getState() : null;
       if (st) {
         const sh1 = st.iso10300_2?.SH1 ?? st.pitting?.SH1;
         const sh2 = st.iso10300_2?.SH2 ?? st.pitting?.SH2;
@@ -420,8 +759,11 @@
     } else if (calcType === 'shaft' && window.ShaftApp?.getState) {
       const st = window.ShaftApp.getState();
       const res = st.lastResult;
+      const extracted = window.ShaftEngine?.extractBaseSegmentsAndIntegralEdges
+        ? window.ShaftEngine.extractBaseSegmentsAndIntegralEdges(st.segments, st.integralEdgesById)
+        : { baseSegments: res?.syncedSegments || st.segments, integralEdgesById: st.integralEdgesById || {} };
       geometryOut = {
-        segments: res?.syncedSegments || st.segments,
+        segments: extracted.baseSegments,
         bores: st.bores,
         centerDrills: st.centerDrills,
         material: res?.material
@@ -437,7 +779,9 @@
           calcType: 'shaft',
           shaftState: {
             materialId: st.materialId,
+            baseSegments: extracted.baseSegments,
             segments: st.segments,
+            integralEdgesById: extracted.integralEdgesById,
             bores: st.bores,
             centerDrills: st.centerDrills
           },

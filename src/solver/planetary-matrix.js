@@ -11,7 +11,8 @@
 import {
   getPitchDiameter,
   isElementConnectedToShaft,
-  isShaftGrounded
+  isShaftGrounded,
+  annotateGearMeshStats
 } from '../model/schema.js';
 
 const DEG2RAD = Math.PI / 180;
@@ -169,6 +170,12 @@ export function solveSimultaneousKinematics(project) {
     return nid;
   };
 
+  // Pre-register any free-spinning gear idler nodes BEFORE freezing nVars
+  for (const m of project.meshes || []) {
+    gearNodeId(elementsById.get(m.gear1Id));
+    gearNodeId(elementsById.get(m.gear2Id));
+  }
+
   const allInputs = (project.elements || []).filter((e) => e.type === 'power_input');
   const inputs = allInputs.filter((e) => isElementConnectedToShaft(e, project));
   const outputs = (project.elements || []).filter((e) => e.type === 'power_output' && isElementConnectedToShaft(e, project));
@@ -206,10 +213,11 @@ export function solveSimultaneousKinematics(project) {
     }
   }
 
-  // A2. Prescribed speeds from connected power inputs (including speed_variator MG/Hydrostat)
+  // A2. Prescribed speeds from connected power inputs (skip power_assist, which follows kinematic shaft speed)
   const prescribedByShaft = new Map();
   for (const inp of inputs) {
     if (!nodeIdx.has(inp.shaftId)) continue;
+    if (inp.controlMode === 'power_assist') continue;
     const rpm = getSignedInputRPM(inp);
     if (prescribedByShaft.has(inp.shaftId)) {
       const prev = prescribedByShaft.get(inp.shaftId);
@@ -356,12 +364,20 @@ export function solveSimultaneousKinematics(project) {
   };
 
   // Inputs: variators (and prime movers when fixed_torque outputs exist) are torque unknowns;
+  // power_assist always injects its signed powerKW at the solved kinematic shaft speed;
   // otherwise prime movers inject known torque T = P / omega.
   const unknownInputs = [];
   const fixedPowerInputs = [];
   for (const inp of inputs) {
     if (!nodeIdx.has(inp.shaftId)) continue;
-    if (inp.controlMode === 'speed_variator' || hasFixedTorqueOutput) {
+    if (inp.controlMode === 'power_assist') {
+      const rpm = nodeSpeedRPM.get(inp.shaftId);
+      const omega = Number.isFinite(rpm) ? (rpm * Math.PI) / 30 : 0;
+      const pKW = Number(inp.powerKW) || 0; // signed: + = assisting/motoring, - = regenerating
+      const tIn = Math.abs(omega) > 1e-9 ? (pKW * 1000) / omega : 0;
+      addKnownTorque(inp.shaftId, tIn);
+      fixedPowerInputs.push({ inp, tIn, pKW });
+    } else if (inp.controlMode === 'speed_variator' || hasFixedTorqueOutput) {
       allocTVar(`in:${inp.id}`);
       unknownInputs.push(inp);
     } else {
@@ -479,22 +495,26 @@ export function solveSimultaneousKinematics(project) {
 
   for (const fi of fixedPowerInputs) {
     const sr = shaftResults.get(fi.inp.shaftId);
-    totalInputPowerKW += fi.pKW;
+    const isAssist = fi.inp.controlMode === 'power_assist';
+    const modeLabel = isAssist
+      ? (Math.abs(fi.pKW) < 1e-4 ? 'Coasting (0 kW)' : (fi.pKW > 0 ? 'Assisting' : 'Regenerating'))
+      : 'Driving';
+    if (fi.pKW > 0) totalInputPowerKW += fi.pKW;
     if (sr) {
       sr.inputPowerKW += fi.pKW;
       sr.powerKW = fi.pKW;
       sr.torqueNm = fi.tIn;
-      sr.notes.push('Input');
+      sr.notes.push(isAssist ? `Assist (${modeLabel})` : 'Input');
     }
     inputResults.push({
       elementId: fi.inp.id,
       name: fi.inp.name,
       shaftId: fi.inp.shaftId,
-      controlMode: 'power_speed',
+      controlMode: fi.inp.controlMode || 'power_speed',
       speedRPM: sr?.speedRPM ?? 0,
       torqueNm: fi.tIn,
       powerKW: fi.pKW,
-      modeLabel: 'Driving'
+      modeLabel
     });
   }
 
@@ -701,7 +721,7 @@ export function solveSimultaneousKinematics(project) {
   }
 
   const totalOutputPowerKW = outputResults.reduce((s, o) => s + o.powerKW, 0);
-  const primaryIn = inputs.find((i) => i.controlMode !== 'speed_variator') || inputs[0];
+  const primaryIn = inputs.find((i) => i.controlMode !== 'speed_variator' && i.controlMode !== 'power_assist') || inputs[0];
   let overallRatio = null;
   if (primaryIn && outputs.length > 0) {
     const inSr = shaftResults.get(primaryIn.shaftId);
@@ -715,10 +735,13 @@ export function solveSimultaneousKinematics(project) {
     ? Math.max(0, Math.min(1, (totalInputPowerKW - totalRollingLossKW) / totalInputPowerKW))
     : null;
 
+  const gearMeshStatsById = annotateGearMeshStats(meshResults);
+
   return {
     shafts: Array.from(shaftResults.values()),
     shaftsById: shaftResults,
     meshes: meshResults,
+    gearMeshStatsById,
     planetary: planetaryResults,
     inputs: inputResults,
     outputs: outputResults,

@@ -18,10 +18,23 @@ import {
   getElementRefZ,
   setElementRefZ,
   computeSnapZForClutchElement,
-  getClutchRequiredEngagedWidth
+  getClutchRequiredEngagedWidth,
+  normalizeShaftConnection,
+  getIntegralBlankGeometry,
+  getBearingRaceTargets,
+  getBearingRelativeRPM,
+  computeGearMountingGeometry,
+  areShaftsCoaxial,
+  reorderItemDrawOrder
 } from '../model/schema.js';
+import { getElement2DBox } from '../sketcher/layout.js';
 import { saveGroupFile } from '../platform/platform.js';
 import { getOutputSplitPct } from '../solver/kinematics.js';
+import { enforcePlanetaryCoaxialAlignment } from '../sketcher/layout.js';
+
+const ICON_EYE_15 = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const ICON_EYE_OFF_15 = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94M9.9 4.24A10.8 10.8 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+const ICON_TRANS_15 = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>`;
 
 export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } = {}) {
   const { project, selection, multiSelection = [], kinematics } = store;
@@ -165,20 +178,42 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
 
   if (!selection) {
     titleEl.textContent = 'Project Overview';
+    const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     containerEl.innerHTML = `
       <div class="insp-card">
         <div class="insp-card-title">Gearbox Summary</div>
-        <div class="empty-state">
-          <strong>${project.meta?.name || 'Untitled Gearbox'}</strong><br/>
-          ${project.meta?.description || ''}<br/><br/>
-          • Shafts: <strong>${project.shafts.length}</strong><br/>
-          • Elements: <strong>${project.elements.length}</strong><br/>
-          • Fixed/Bevel Meshes: <strong>${project.meshes.length}</strong><br/>
-          • Planetary Stages: <strong>${project.planetaryStages.length}</strong><br/><br/>
-          Click any shaft, gear, bearing, mesh badge, or planetary stage on the 2D sketcher to inspect and edit its parameters.
+        <div class="empty-state" style="display:flex;flex-direction:column;gap:8px;">
+          <div><strong>${escHtml(project.meta?.name || 'Untitled Gearbox')}</strong></div>
+          <div class="field-row full">
+            <label for="project-desc-input">Description</label>
+            <textarea id="project-desc-input" rows="4" placeholder="Add gearbox architecture notes, design targets, or duty summary…" style="width:100%;resize:vertical;min-height:68px;padding:6px 7px;background:var(--input-bg);border:1px solid var(--input-border);border-radius:4px;color:var(--text-main);font-family:inherit;font-size:12px;line-height:1.4;">${escHtml(project.meta?.description || '')}</textarea>
+          </div>
+          <div>
+            • Shafts: <strong>${project.shafts.length}</strong><br/>
+            • Elements: <strong>${project.elements.length}</strong><br/>
+            • Fixed/Bevel Meshes: <strong>${project.meshes.length}</strong><br/>
+            • Planetary Stages: <strong>${project.planetaryStages.length}</strong>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-muted);">
+            Click any shaft, gear, bearing, mesh badge, or planetary stage on the 2D sketcher to inspect and edit its parameters.
+          </div>
         </div>
       </div>
     `;
+
+    const descEl = containerEl.querySelector('#project-desc-input');
+    if (descEl) {
+      descEl.addEventListener('input', () => {
+        if (!store.project.meta) store.project.meta = {};
+        store.project.meta.description = descEl.value;
+      });
+      descEl.addEventListener('change', () => {
+        store.commit((proj) => {
+          if (!proj.meta) proj.meta = {};
+          proj.meta.description = descEl.value;
+        }, { skipAutoAlign: true });
+      });
+    }
     return;
   }
 
@@ -202,9 +237,42 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
       </div>
     `).join('');
 
+    const shaftWarnings = (store.validation?.warnings || []).filter(
+      (w) => w.includes(`"${shaft.name}"`)
+    );
+
+    const carrierStages = (project.planetaryStages || []).filter((st) => st.carrierShaftId === shaft.id);
+    const carrierPlateCardsHTML = carrierStages.map((st) => {
+      const sunElP = project.elements.find((e) => e.id === st.sunElementId);
+      const planElP = project.elements.find((e) => e.id === st.planetElementId);
+      const pinShaftP = project.shafts.find((s) => s.id === st.planetPinShaftId);
+      const defaultOff = Math.round(((Number(sunElP?.faceWidth) || 32) / 2) + 10);
+      const effAttachZ = (st.carrierAttachZ !== null && st.carrierAttachZ !== undefined && Number.isFinite(Number(st.carrierAttachZ)))
+        ? Number(st.carrierAttachZ)
+        : 0;
+      const carSegP = getShaftSegmentAt(shaft, effAttachZ);
+      const pinODP = pinShaftP ? getShaftSegmentAt(pinShaftP, Number(planElP?.z) || 0).od : 22;
+      const orbitRP = (sunElP && planElP) ? (getPitchDiameter(sunElP) + getPitchDiameter(planElP)) / 2 : 60;
+      const autoPlateOD = Math.round(Math.max(2 * (orbitRP + pinODP / 2 + 4), carSegP ? carSegP.od : 0));
+      const autoPlateID = carSegP ? (Number(carSegP.seg?.idBore) || 0) : 0;
+      return `
+        <div class="insp-card" data-carrier-stage="${st.id}">
+          <div class="insp-card-title">Carrier Endplate · ${st.name}</div>
+          <div class="field-grid">
+            <div class="field-row"><label title="Signed axial distance (mm) from planetary midplane to carrier flange (+ right, − left)">Carrier Offset (mm)</label><input type="number" step="2" data-carrier-field="carrierAxialOffset" value="${Number.isFinite(Number(st.carrierAxialOffset)) && st.carrierAxialOffset !== null ? st.carrierAxialOffset : defaultOff}" /></div>
+            <div class="field-row"><label title="Axial station z (mm) along carrier shaft where carrier flange attaches">Carrier Attach z (mm)</label><input type="number" step="2" min="0" data-carrier-field="carrierAttachZ" value="${effAttachZ}" /></div>
+            <div class="field-row"><label title="Carrier endplate outer diameter (mm); leave blank for Auto">Plate OD (mm)</label><input type="number" step="2" min="10" placeholder="Auto (${autoPlateOD})" data-carrier-field="carrierPlateOD" value="${st.carrierPlateOD !== null && st.carrierPlateOD !== undefined ? st.carrierPlateOD : ''}" /></div>
+            <div class="field-row"><label title="Carrier endplate center bore ID (mm); leave blank to inherit carrier shaft ID bore">Plate ID Bore (mm)</label><input type="number" step="2" min="0" placeholder="Auto (${autoPlateID})" data-carrier-field="carrierPlateID" value="${st.carrierPlateID !== null && st.carrierPlateID !== undefined ? st.carrierPlateID : ''}" /></div>
+            <div class="field-row"><label title="Carrier endplate axial thickness (mm)">Plate Thick (mm)</label><input type="number" step="1" min="2" placeholder="7" data-carrier-field="carrierPlateThickness" value="${st.carrierPlateThickness !== null && st.carrierPlateThickness !== undefined ? st.carrierPlateThickness : ''}" /></div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
     containerEl.innerHTML = `
       <div class="insp-card">
         <div class="insp-card-title">Shaft Geometry</div>
+        ${shaftWarnings.map((w) => `<div class="warning-banner" style="margin-bottom:6px;">⚠ ${w}</div>`).join('')}
         <div class="field-grid">
           <div class="field-row full">
             <label>Name</label>
@@ -243,6 +311,22 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
           <div class="field-row" style="justify-content:flex-end;">
             <button id="btn-reset-label" class="btn btn-sm" style="margin-top:14px;">Reset Label Pos</button>
           </div>
+          <div class="field-row full" style="gap:4px;">
+            <label>3D Display</label>
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="btn-toggle-hide-3d" class="btn btn-sm ${shaft.hidden3D ? 'active' : ''}" style="flex:1;display:inline-flex;align-items:center;justify-content:center;gap:5px;" title="Hide or show this shaft in the 3D view">${shaft.hidden3D ? `${ICON_EYE_OFF_15}<span>Hidden</span>` : `${ICON_EYE_15}<span>Visible</span>`}</button>
+              <button type="button" id="btn-toggle-trans-3d" class="btn btn-sm ${shaft.transparent3D ? 'active' : ''}" style="flex:1;display:inline-flex;align-items:center;justify-content:center;gap:5px;" title="Toggle translucent display in the 3D view">${ICON_TRANS_15}<span>${shaft.transparent3D ? 'Transparent' : 'Opaque'}</span></button>
+            </div>
+          </div>
+          <div class="field-row full" style="gap:4px;">
+            <label>2D Layer Order</label>
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
+              <button type="button" class="btn btn-xs" data-layer-op="back" title="Send to Back (Ctrl+[)">⤓ Back</button>
+              <button type="button" class="btn btn-xs" data-layer-op="backward" title="Send Backward ([)">↓ Bwd</button>
+              <button type="button" class="btn btn-xs" data-layer-op="forward" title="Bring Forward (])">↑ Fwd</button>
+              <button type="button" class="btn btn-xs" data-layer-op="front" title="Bring to Front (Ctrl+])">⤒ Front</button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -256,6 +340,8 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
         </div>
         ${segRows}
       </div>
+
+      ${carrierPlateCardsHTML}
 
       ${sr?.solved ? `
         <div class="insp-card">
@@ -280,9 +366,13 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
           const ang = (((Number(val) || 0) % 360) + 360) % 360;
           s.angle2D = Number(ang.toFixed(2));
           s.orientation = Math.abs(s.angle2D - 90) < 1e-3 || Math.abs(s.angle2D - 270) < 1e-3 ? 'vertical' : 'horizontal';
+          enforcePlanetaryCoaxialAlignment(proj, [s.id]);
           return;
         }
         s[field] = (field === 'x' || field === 'y' || field === 'angleDeg' || field === 'labelScale') ? Number(val) : val;
+        if (field === 'x' || field === 'y') {
+          enforcePlanetaryCoaxialAlignment(proj, [s.id]);
+        }
       });
     });
 
@@ -296,6 +386,29 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
       });
     });
 
+    containerEl.querySelector('#btn-toggle-hide-3d')?.addEventListener('click', () => {
+      store.commit((proj) => {
+        const s = proj.shafts.find((x) => x.id === shaft.id);
+        if (s) s.hidden3D = !s.hidden3D;
+      }, { recordHistory: false, skipAutoAlign: true });
+    });
+
+    containerEl.querySelector('#btn-toggle-trans-3d')?.addEventListener('click', () => {
+      store.commit((proj) => {
+        const s = proj.shafts.find((x) => x.id === shaft.id);
+        if (s) s.transparent3D = !s.transparent3D;
+      }, { recordHistory: false, skipAutoAlign: true });
+    });
+
+    containerEl.querySelectorAll('[data-layer-op]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const op = btn.dataset.layerOp;
+        store.commit((proj) => {
+          reorderItemDrawOrder(proj, 'shaft', shaft.id, op);
+        }, { skipAutoAlign: true });
+      });
+    });
+
     containerEl.querySelectorAll('[data-seg-idx] input').forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.closest('[data-seg-idx]').dataset.segIdx);
@@ -304,6 +417,23 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
         store.commit((proj) => {
           const s = proj.shafts.find((x) => x.id === shaft.id);
           if (s?.segments[idx]) s.segments[idx][field] = val;
+        });
+      });
+    });
+
+    containerEl.querySelectorAll('[data-carrier-stage] [data-carrier-field]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const stageId = inp.closest('[data-carrier-stage]').dataset.carrierStage;
+        const field = inp.dataset.carrierField;
+        const raw = inp.value;
+        store.commit((proj) => {
+          const st = (proj.planetaryStages || []).find((x) => x.id === stageId);
+          if (!st) return;
+          if (['carrierPlateOD', 'carrierPlateID', 'carrierPlateThickness'].includes(field)) {
+            st[field] = (raw === '' || raw === null || raw === undefined) ? null : Number(raw);
+          } else {
+            st[field] = Number(raw);
+          }
         });
       });
     });
@@ -371,6 +501,65 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
     if (!el) return;
     titleEl.textContent = `Element: ${el.name}`;
 
+    const renderGearMountingBlock = (gearEl) => {
+      const mg = computeGearMountingGeometry(gearEl, project);
+      const mode = gearEl.mountingMode || 'auto';
+      const brgs = mg.shaftBearings || [];
+      const selA = Array.isArray(gearEl.supportBearingIds) ? (gearEl.supportBearingIds[0] || '') : '';
+      const selB = Array.isArray(gearEl.supportBearingIds) ? (gearEl.supportBearingIds[1] || '') : '';
+      const showControls = brgs.length !== 2 || mode !== 'auto';
+      const summary = mg.hasSpan
+        ? `d_sh = Ø${mg.dsh} mm · ${mg.mountType === 'cantilever' ? 'Overhung' : 'Symmetric'} · l = ${mg.bearingSpan} mm · s = ${mg.spanOffset} mm`
+        : `d_sh = Ø${mg.dsh} mm · Using ISO Defaults for span/offset`;
+
+      return `
+        <div class="insp-card">
+          <div class="insp-card-title">Mounting Geometry (ISO 6336 / 10300)</div>
+          ${mg.warning ? `<div class="warning-banner" style="margin-bottom:6px;">⚠ ${mg.warning}</div>` : ''}
+          <div style="font-size:11px;color:var(--text-muted);margin-bottom:${showControls ? '6px' : '0'};">${summary}</div>
+          ${showControls ? `
+            <div class="field-grid">
+              <div class="field-row full">
+                <label>Mounting Source</label>
+                <select data-field="mountingMode">
+                  <option value="auto" ${mode === 'auto' ? 'selected' : ''}>Auto (${brgs.length === 2 ? '2 Shaft Bearings' : brgs.length >= 3 ? 'Select 2 of ' + brgs.length + ' Bearings' : brgs.length + ' Bearing' + (brgs.length === 1 ? '' : 's')})</option>
+                  <option value="manual" ${mode === 'manual' ? 'selected' : ''}>Manual Override (l, s, Arrangement)</option>
+                  <option value="default" ${mode === 'default' ? 'selected' : ''}>Use ISO Defaults (Dismiss Warning)</option>
+                </select>
+              </div>
+              ${mode === 'auto' && brgs.length >= 3 ? `
+                <div class="field-row">
+                  <label>Bearing A</label>
+                  <select data-mount-brg="0">
+                    <option value="">— Pick —</option>
+                    ${brgs.map((b) => `<option value="${b.id}" ${b.id === selA ? 'selected' : ''}>${b.name} (z=${b.z})</option>`).join('')}
+                  </select>
+                </div>
+                <div class="field-row">
+                  <label>Bearing B</label>
+                  <select data-mount-brg="1">
+                    <option value="">— Pick —</option>
+                    ${brgs.map((b) => `<option value="${b.id}" ${b.id === selB ? 'selected' : ''}>${b.name} (z=${b.z})</option>`).join('')}
+                  </select>
+                </div>
+              ` : ''}
+              ${mode === 'manual' ? `
+                <div class="field-row"><label>Bearing Span l (mm)</label><input type="number" step="5" min="1" data-field="manualBearingSpan" value="${gearEl.manualBearingSpan ?? ''}" placeholder="e.g. 160" /></div>
+                <div class="field-row"><label>Span Offset s (mm)</label><input type="number" step="1" min="0" data-field="manualSpanOffset" value="${gearEl.manualSpanOffset ?? 0}" /></div>
+                <div class="field-row full">
+                  <label>Arrangement</label>
+                  <select data-field="manualMountType">
+                    <option value="symmetric" ${(gearEl.manualMountType || 'symmetric') === 'symmetric' ? 'selected' : ''}>Symmetric between bearings</option>
+                    <option value="cantilever" ${gearEl.manualMountType === 'cantilever' ? 'selected' : ''}>Cantilevered / Overhung</option>
+                  </select>
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    };
+
     let specificHTML = '';
     if (el.type === 'cylindrical_gear') {
       const gearCodeById = new Map();
@@ -388,8 +577,13 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
         return `${gCode} · ${g.name} (${sCode ? `${sCode}, ` : ''}z=${g.teeth})`;
       };
       const otherGears = project.elements.filter((g) => g.type === 'cylindrical_gear' && g.id !== el.id && g.shaftId !== el.shaftId);
-      const linkedMesh = project.meshes.find((m) => m.id === el.meshId);
-      const partnerId = linkedMesh ? (linkedMesh.gear1Id === el.id ? linkedMesh.gear2Id : linkedMesh.gear1Id) : '';
+      const gearMeshes = project.meshes.filter((m) => m.gear1Id === el.id || m.gear2Id === el.id);
+      const gearStats = kinematics?.gearMeshStatsById?.get(el.id) || null;
+      const trainBadgeHTML = gearStats?.isIdler
+        ? `<div class="field-row full" style="display:block;font-size:11px;color:#b45309;font-weight:600;background:rgba(217,119,6,0.10);border:1px solid rgba(217,119,6,0.35);border-radius:4px;padding:4px 7px;line-height:1.4;">⇄ Idler Gear (${gearStats.incomingCount} in / ${gearStats.outgoingCount} out) · ISO 6336-3 Y<sub>M</sub> = 0.70${gearStats.contactsPerRev > 1 ? ` · ${gearStats.contactsPerRev}× cyc/rev` : ''}</div>`
+        : (gearStats && gearStats.contactsPerRev > 1
+          ? `<div class="field-row full" style="display:block;font-size:11px;color:#1d4ed8;font-weight:600;background:rgba(37,99,235,0.08);border:1px solid rgba(37,99,235,0.3);border-radius:4px;padding:4px 7px;line-height:1.4;">⑂ Multi-Mesh Gear · ${gearStats.contactsPerRev}× load cycles/rev (Z<sub>NT</sub> / Y<sub>NT</sub>)</div>`
+          : '');
 
       specificHTML = `
         <div class="insp-card">
@@ -418,11 +612,21 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
                 <option value="NONE" ${el.hand === 'NONE' ? 'selected' : ''}>None</option>
               </select>
             </div>
+            <div class="field-row">
+              <label title="ISO 6336-5 material quality grade">Material Quality</label>
+              <select data-field="materialQuality">
+                <option value="ML" ${el.materialQuality === 'ML' ? 'selected' : ''}>ML (Standard)</option>
+                <option value="MQ" ${(el.materialQuality || 'MQ') === 'MQ' ? 'selected' : ''}>MQ (Industrial)</option>
+                <option value="ME" ${el.materialQuality === 'ME' ? 'selected' : ''}>ME (High / Aerospace)</option>
+              </select>
+            </div>
             <div class="field-row full">
-              <label>Hub Connection</label>
+              <label>Shaft Connection</label>
               <select data-field="hubConnection">
-                <option value="fixed" ${(el.hubConnection || 'fixed') === 'fixed' ? 'selected' : ''}>Fixed to Shaft</option>
-                <option value="free" ${el.hubConnection === 'free' ? 'selected' : ''}>Free on Shaft (Idler / Clutchable)</option>
+                <option value="integral" ${normalizeShaftConnection(el.hubConnection) === 'integral' ? 'selected' : ''}>Integral (Part of Shaft)</option>
+                <option value="spline" ${normalizeShaftConnection(el.hubConnection) === 'spline' ? 'selected' : ''}>Spline</option>
+                <option value="key" ${normalizeShaftConnection(el.hubConnection) === 'key' ? 'selected' : ''}>Key</option>
+                <option value="free" ${normalizeShaftConnection(el.hubConnection) === 'free' ? 'selected' : ''}>Free (Idler / Clutchable)</option>
               </select>
             </div>
             ${el.hubConnection === 'free' ? (() => {
@@ -431,15 +635,19 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
                 ${engagedBy ? `✓ Engaged to shaft via ${engagedBy.name}` : '○ Free-spinning (unclutched / idler)'}
               </div>`;
             })() : ''}
+            ${trainBadgeHTML}
             <div class="field-row full">
-              <label>Meshed Partners (${project.meshes.filter((m) => m.gear1Id === el.id || m.gear2Id === el.id).length})</label>
+              <label>Meshed Partners (${gearMeshes.length})</label>
               <div style="display:flex;flex-direction:column;gap:4px;">
-                ${project.meshes.filter((m) => m.gear1Id === el.id || m.gear2Id === el.id).map((m) => {
+                ${gearMeshes.map((m) => {
                   const pid = m.gear1Id === el.id ? m.gear2Id : m.gear1Id;
                   const pg = project.elements.find((g) => g.id === pid);
                   return `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;background:var(--input-bg);border:1px solid var(--input-border);border-radius:4px;padding:3px 6px;font-size:11.5px;">
-                    <span>${pg ? fmtGearOpt(pg) : m.name}</span>
-                    <button type="button" class="btn btn-xs btn-danger" data-unlink-mesh="${m.id}" title="Unlink mesh">×</button>
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${pg ? fmtGearOpt(pg) : m.name}</span>
+                    <div style="display:flex;gap:3px;flex-shrink:0;">
+                      <button type="button" class="btn btn-xs" data-open-mesh="${m.id}" title="Open Detailed Cylindrical Gear Calculator for ${m.name}">Open ↗</button>
+                      <button type="button" class="btn btn-xs btn-danger" data-unlink-mesh="${m.id}" title="Unlink mesh">×</button>
+                    </div>
                   </div>`;
                 }).join('')}
                 <select id="mesh-partner-add">
@@ -451,8 +659,9 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
               </div>
             </div>
           </div>
-          <button id="btn-open-detailed" class="btn btn-primary">Open Cylindrical Gear Calculator ↗</button>
+          ${gearMeshes.length <= 1 ? '<button id="btn-open-detailed" class="btn btn-primary">Open Cylindrical Gear Calculator ↗</button>' : ''}
         </div>
+        ${renderGearMountingBlock(el)}
       `;
     } else if (el.type === 'bevel_gear') {
       const gearCodeById = new Map();
@@ -505,11 +714,21 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
                 <option value="RH" ${el.hand === 'RH' ? 'selected' : ''}>Right (RH)</option>
               </select>
             </div>
+            <div class="field-row">
+              <label title="ISO 6336-5 / ISO 10300 material quality grade">Material Quality</label>
+              <select data-field="materialQuality">
+                <option value="ML" ${el.materialQuality === 'ML' ? 'selected' : ''}>ML (Standard)</option>
+                <option value="MQ" ${(el.materialQuality || 'MQ') === 'MQ' ? 'selected' : ''}>MQ (Industrial)</option>
+                <option value="ME" ${el.materialQuality === 'ME' ? 'selected' : ''}>ME (High / Aerospace)</option>
+              </select>
+            </div>
             <div class="field-row full">
-              <label>Hub Connection</label>
+              <label>Shaft Connection</label>
               <select data-field="hubConnection">
-                <option value="fixed" ${(el.hubConnection || 'fixed') === 'fixed' ? 'selected' : ''}>Fixed to Shaft</option>
-                <option value="free" ${el.hubConnection === 'free' ? 'selected' : ''}>Free on Shaft (Idler / Clutchable)</option>
+                <option value="integral" ${normalizeShaftConnection(el.hubConnection) === 'integral' ? 'selected' : ''}>Integral (Part of Shaft)</option>
+                <option value="spline" ${normalizeShaftConnection(el.hubConnection) === 'spline' ? 'selected' : ''}>Spline</option>
+                <option value="key" ${normalizeShaftConnection(el.hubConnection) === 'key' ? 'selected' : ''}>Key</option>
+                <option value="free" ${normalizeShaftConnection(el.hubConnection) === 'free' ? 'selected' : ''}>Free (Idler / Clutchable)</option>
               </select>
             </div>
             <div class="field-row full">
@@ -522,11 +741,36 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
           </div>
           <button id="btn-open-detailed" class="btn btn-primary">Open Bevel Gear Calculator ↗</button>
         </div>
+        ${renderGearMountingBlock(el)}
       `;
     } else if (el.type === 'bearing') {
       const sameShaftGears = project.elements.filter(
         (g) => (g.type === 'cylindrical_gear' || g.type === 'bevel_gear') && g.shaftId === el.shaftId
       );
+      const { inner: innerTgt, outer: outerTgt } = getBearingRaceTargets(el, project);
+      const innerVal = innerTgt.kind === 'housing' ? 'housing' : `shaft:${innerTgt.shaftId || el.shaftId}`;
+      const outerVal = outerTgt.kind === 'gear'
+        ? `gear:${outerTgt.gearId}`
+        : outerTgt.kind === 'shaft'
+          ? `shaft:${outerTgt.shaftId || el.shaftId}`
+          : 'housing';
+      const relRPM = getBearingRelativeRPM(el, project, kinematics);
+      const parentShaft = project.shafts.find((s) => s.id === el.shaftId);
+      const coaxialShafts = parentShaft
+        ? [parentShaft, ...project.shafts.filter((s) => s.id !== parentShaft.id && areShaftsCoaxial(parentShaft, s))]
+        : [...project.shafts];
+      const hollowCoaxialShafts = coaxialShafts.filter((s) =>
+        (s.segments || []).some((seg) => (Number(seg.idBore) || 0) > 0)
+      );
+      const fmtShaftOD = (s) => {
+        const seg = getShaftSegmentAt(s, s.id === el.shaftId ? el.z : Math.max(0, Math.min(getShaftTotalLength(s), (Number(el.z) || 0) + ((Number(parentShaft?.x) || 0) - (Number(s.x) || 0)))));
+        return `${s.id === el.shaftId ? 'Mounted: ' : ''}${s.name} (OD Ø${seg.od} mm)`;
+      };
+      const fmtShaftBore = (s) => {
+        const seg = getShaftSegmentAt(s, s.id === el.shaftId ? el.z : Math.max(0, Math.min(getShaftTotalLength(s), (Number(el.z) || 0) + ((Number(parentShaft?.x) || 0) - (Number(s.x) || 0)))));
+        const idB = Number(seg.seg?.idBore) || 0;
+        return `${s.id === el.shaftId ? 'Mounted: ' : ''}${s.name}${idB > 0 ? ` (ID Ø${idB} mm)` : ' (Solid at z)'}`;
+      };
       specificHTML = `
         <div class="insp-card">
           <div class="insp-card-title">Rolling Bearing (ISO 281 / TS 16281)</div>
@@ -559,11 +803,30 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
             <div class="field-row"><label>OD D (mm)</label><input type="number" step="1" min="10" data-field="od" value="${el.od}" /></div>
             <div class="field-row"><label>Width B (mm)</label><input type="number" step="1" min="4" data-field="width" value="${Number(el.width) || 24}" /></div>
             <div class="field-row full">
-              <label title="Optional: associate bearing outer ring with a gear bore on this shaft instead of gearbox housing">Associated Gear (Outer Ring)</label>
-              <select data-field="mountedGearId">
-                <option value="" ${!el.mountedGearId ? 'selected' : ''}>— Housing (Standard) —</option>
-                ${sameShaftGears.map((g) => `<option value="${g.id}" ${el.mountedGearId === g.id ? 'selected' : ''}>${g.name}${Number(g.bore) > 0 ? ` (Bore Ø${g.bore} mm)` : ' (No bore set)'}</option>`).join('')}
+              <label title="Component mated to the bearing inner race (bore d) — restricted to coaxial shafts or stationary spindle">Inner Race Mates To</label>
+              <select data-field="innerRaceTarget">
+                <option value="housing" ${innerVal === 'housing' ? 'selected' : ''}>— Housing / Fixed Spindle (Ground) —</option>
+                ${coaxialShafts.map((s) => `<option value="shaft:${s.id}" ${innerVal === `shaft:${s.id}` ? 'selected' : ''}>${fmtShaftOD(s)}</option>`).join('')}
               </select>
+            </div>
+            <div class="field-row full">
+              <label title="Component mated to the bearing outer race (OD D) — restricted to housing, hollow coaxial shafts, or gears on this shaft">Outer Race Mates To</label>
+              <select data-field="outerRaceTarget">
+                <option value="housing" ${outerVal === 'housing' ? 'selected' : ''}>— Housing (Ground) —</option>
+                ${hollowCoaxialShafts.length > 0 ? `
+                  <optgroup label="Hollow Coaxial Shaft Bore">
+                    ${hollowCoaxialShafts.map((s) => `<option value="shaft:${s.id}" ${outerVal === `shaft:${s.id}` ? 'selected' : ''}>${fmtShaftBore(s)}</option>`).join('')}
+                  </optgroup>
+                ` : ''}
+                ${sameShaftGears.length > 0 ? `
+                  <optgroup label="Gear Bore (Same Shaft)">
+                    ${sameShaftGears.map((g) => `<option value="gear:${g.id}" ${outerVal === `gear:${g.id}` ? 'selected' : ''}>${g.name}${Number(g.bore) > 0 ? ` (Bore Ø${g.bore} mm)` : ' (No bore set)'}</option>`).join('')}
+                  </optgroup>
+                ` : ''}
+              </select>
+            </div>
+            <div class="field-row full" style="font-size:11px;color:var(--text-muted);margin-top:-2px;">
+              Relative Speed: <strong>Δn = ${relRPM.toFixed(1)} rpm</strong>
             </div>
           </div>
           <button id="btn-open-detailed" class="btn btn-primary">Open Bearing Calculator ↗</button>
@@ -582,17 +845,18 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
       const isConn = isElementConnectedToShaft(el, project);
       const ctrlMode = el.controlMode || 'power_speed';
       const isVariator = ctrlMode === 'speed_variator';
+      const isAssist = ctrlMode === 'power_assist';
       const inRes = (kinematics.inputs || []).find((x) => x.elementId === el.id);
-      const compat = (isConn && !isVariator && !kinematics.summary?.solvedSimultaneously)
+      const compat = (isConn && !isVariator && !isAssist && !kinematics.summary?.solvedSimultaneously)
         ? detectMotorIncompatibility(el, project, kinematics)
         : { incompatible: false };
 
       specificHTML = `
         <div class="insp-card">
           <div class="insp-card-title">
-            <span>${isVariator ? 'Variator (MG / Hydrostat)' : 'Power Input'}</span>
+            <span>${isVariator ? 'Variator (MG / Hydrostat)' : isAssist ? 'Power Assist Motor (MG2)' : 'Power Input'}</span>
             ${!isConn ? '<span class="validation-badge" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;">Disconnected</span>' : ''}
-            ${inRes?.modeLabel === 'Generating' ? '<span class="validation-badge" style="background:#dbeafe;color:#1d4ed8;border:1px solid #93c5fd;">Generating</span>' : ''}
+            ${inRes?.modeLabel === 'Generating' || inRes?.modeLabel === 'Regenerating' ? `<span class="validation-badge" style="background:#dbeafe;color:#1d4ed8;border:1px solid #93c5fd;">${inRes.modeLabel}</span>` : ''}
             ${compat.incompatible ? '<span class="validation-badge warn">Conflict</span>' : ''}
           </div>
           ${compat.incompatible ? `
@@ -607,18 +871,26 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
             <div class="field-row full">
               <label>Control Mode</label>
               <select data-field="controlMode">
-                <option value="power_speed" ${!isVariator ? 'selected' : ''}>Power &amp; Speed Source (Prime Mover)</option>
-                <option value="speed_variator" ${isVariator ? 'selected' : ''}>Speed-Controlled Variator (MG / Hydrostat)</option>
+                <option value="power_speed" ${ctrlMode === 'power_speed' ? 'selected' : ''}>Power &amp; Speed Source (Prime Mover)</option>
+                <option value="speed_variator" ${isVariator ? 'selected' : ''}>Speed-Controlled Variator (MG1 / Hydrostat)</option>
+                <option value="power_assist" ${isAssist ? 'selected' : ''}>Power Assist — Follows Shaft Speed (MG2)</option>
               </select>
             </div>
             <div class="field-row full">
-              <label>Hub Connection</label>
+              <label>Shaft Connection</label>
               <select data-field="hubConnection">
-                <option value="fixed" ${(el.hubConnection || 'fixed') === 'fixed' ? 'selected' : ''}>Fixed to Shaft</option>
-                <option value="free" ${el.hubConnection === 'free' ? 'selected' : ''}>Free on Shaft (Clutchable)</option>
+                <option value="integral" ${normalizeShaftConnection(el.hubConnection) === 'integral' ? 'selected' : ''}>Integral (Part of Shaft)</option>
+                <option value="spline" ${normalizeShaftConnection(el.hubConnection) === 'spline' ? 'selected' : ''}>Spline</option>
+                <option value="key" ${normalizeShaftConnection(el.hubConnection) === 'key' ? 'selected' : ''}>Key</option>
+                <option value="free" ${normalizeShaftConnection(el.hubConnection) === 'free' ? 'selected' : ''}>Free (Idler / Clutchable)</option>
               </select>
             </div>
-            ${!isVariator ? `
+            ${isAssist ? `
+              <div class="field-row full">
+                <label title="Signed assist power in kW (+ = motoring/assist, 0 = coasting, − = regenerating)">Assist Power (kW, signed)</label>
+                <input type="number" step="1" data-field="powerKW" value="${el.powerKW}" />
+              </div>
+            ` : !isVariator ? `
               <div class="field-row"><label>Power (kW)</label><input type="number" step="1" min="0" data-field="powerKW" value="${el.powerKW}" /></div>
               <div class="field-row"><label>Speed (rpm)</label><input type="number" step="10" min="0" data-field="speedRPM" value="${el.speedRPM}" /></div>
               <div class="field-row">
@@ -703,10 +975,12 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
               </select>
             </div>
             <div class="field-row full">
-              <label>Hub Connection</label>
+              <label>Shaft Connection</label>
               <select data-field="hubConnection">
-                <option value="fixed" ${(el.hubConnection || 'fixed') === 'fixed' ? 'selected' : ''}>Fixed to Shaft</option>
-                <option value="free" ${el.hubConnection === 'free' ? 'selected' : ''}>Free on Shaft (Clutchable)</option>
+                <option value="integral" ${normalizeShaftConnection(el.hubConnection) === 'integral' ? 'selected' : ''}>Integral (Part of Shaft)</option>
+                <option value="spline" ${normalizeShaftConnection(el.hubConnection) === 'spline' ? 'selected' : ''}>Spline</option>
+                <option value="key" ${normalizeShaftConnection(el.hubConnection) === 'key' ? 'selected' : ''}>Key</option>
+                <option value="free" ${normalizeShaftConnection(el.hubConnection) === 'free' ? 'selected' : ''}>Free (Idler / Clutchable)</option>
               </select>
             </div>
             ${!isFixedTorque ? `
@@ -977,39 +1251,47 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
 
         // Diameter compatibility snap actions for Bearings & Gears
         if (el.type === 'bearing' && hostShaft) {
-          const segOD = getShaftSegmentAt(hostShaft, el.z).od;
-          if (Math.abs((Number(el.bore) || 0) - segOD) > 0.5) {
+          const { inner: innerTgt, outer: outerTgt } = getBearingRaceTargets(el, project);
+          const brgBore = Number(el.bore) || 0;
+          const brgOD = Number(el.od) || 0;
+          if (innerTgt.kind === 'shaft' && innerTgt.shaft && Math.abs(brgBore - innerTgt.diameter) > 0.5) {
             snapActions.push({
               kind: 'match_brg_bore_to_shaft',
-              targetDia: segOD,
-              msg: `Bearing bore Ø${Number(el.bore) || 0} mm ≠ "${hostShaft.name}" diameter Ø${segOD} mm.`,
-              btnLabel: `Match Bearing Bore → Ø${segOD} mm`
+              targetDia: innerTgt.diameter,
+              msg: `Bearing inner bore Ø${brgBore} mm ≠ "${innerTgt.shaft.name}" OD Ø${innerTgt.diameter} mm.`,
+              btnLabel: `Match Bearing Bore → Ø${innerTgt.diameter} mm`
             });
           }
-          if (el.mountedGearId) {
-            const g = project.elements.find((x) => x.id === el.mountedGearId);
-            if (g) {
-              const gBore = Number(g.bore) || 0;
-              const brgOD = Number(el.od) || 0;
-              if (gBore <= 0) {
-                snapActions.push({
-                  kind: 'set_gear_bore',
-                  gearId: g.id,
-                  targetDia: brgOD,
-                  msg: `Associated gear "${g.name}" has no bore diameter set.`,
-                  btnLabel: `Set "${g.name}" Bore → Ø${brgOD} mm`
-                });
-              } else if (Math.abs(brgOD - gBore) > 0.5) {
-                snapActions.push({
-                  kind: 'match_brg_od_to_gear',
-                  targetDia: gBore,
-                  msg: `Bearing OD Ø${brgOD} mm ≠ "${g.name}" bore Ø${gBore} mm.`,
-                  btnLabel: `Match Bearing OD → Ø${gBore} mm`
-                });
-              }
+          if (outerTgt.kind === 'shaft' && outerTgt.shaft) {
+            if (outerTgt.diameter > 0 && Math.abs(brgOD - outerTgt.diameter) > 0.5) {
+              snapActions.push({
+                kind: 'match_brg_od_to_gear',
+                targetDia: outerTgt.diameter,
+                msg: `Bearing outer OD Ø${brgOD} mm ≠ "${outerTgt.shaft.name}" internal bore Ø${outerTgt.diameter} mm.`,
+                btnLabel: `Match Bearing OD → Ø${outerTgt.diameter} mm`
+              });
+            }
+          } else if (outerTgt.kind === 'gear' && outerTgt.gear) {
+            const g = outerTgt.gear;
+            const gBore = Number(g.bore) || 0;
+            if (gBore <= 0) {
+              snapActions.push({
+                kind: 'set_gear_bore',
+                gearId: g.id,
+                targetDia: brgOD,
+                msg: `Associated gear "${g.name}" has no bore diameter set.`,
+                btnLabel: `Set "${g.name}" Bore → Ø${brgOD} mm`
+              });
+            } else if (Math.abs(brgOD - gBore) > 0.5) {
+              snapActions.push({
+                kind: 'match_brg_od_to_gear',
+                targetDia: gBore,
+                msg: `Bearing OD Ø${brgOD} mm ≠ "${g.name}" bore Ø${gBore} mm.`,
+                btnLabel: `Match Bearing OD → Ø${gBore} mm`
+              });
             }
           }
-        } else if ((el.type === 'cylindrical_gear' || el.type === 'bevel_gear') && hostShaft) {
+        } else if ((el.type === 'cylindrical_gear' || el.type === 'bevel_gear') && hostShaft && el.hubConnection !== 'integral') {
           const assocBrg = project.elements.find((b) => b.type === 'bearing' && b.mountedGearId === el.id);
           const gBore = Number(el.bore) || 0;
           if (assocBrg) {
@@ -1092,6 +1374,22 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
           <div class="field-row" style="justify-content:flex-end;">
             <button id="btn-reset-label" class="btn btn-sm" style="margin-top:14px;">Reset Label Pos</button>
           </div>
+          <div class="field-row full" style="gap:4px;">
+            <label>3D Display</label>
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="btn-toggle-hide-3d" class="btn btn-sm ${el.hidden3D ? 'active' : ''}" style="flex:1;display:inline-flex;align-items:center;justify-content:center;gap:5px;" title="Hide or show this component in the 3D view">${el.hidden3D ? `${ICON_EYE_OFF_15}<span>Hidden</span>` : `${ICON_EYE_15}<span>Visible</span>`}</button>
+              <button type="button" id="btn-toggle-trans-3d" class="btn btn-sm ${el.transparent3D ? 'active' : ''}" style="flex:1;display:inline-flex;align-items:center;justify-content:center;gap:5px;" title="Toggle translucent display in the 3D view">${ICON_TRANS_15}<span>${el.transparent3D ? 'Transparent' : 'Opaque'}</span></button>
+            </div>
+          </div>
+          <div class="field-row full" style="gap:4px;">
+            <label>2D Layer Order</label>
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
+              <button type="button" class="btn btn-xs" data-layer-op="back" title="Send to Back (Ctrl+[)">⤓ Back</button>
+              <button type="button" class="btn btn-xs" data-layer-op="backward" title="Send Backward ([)">↓ Bwd</button>
+              <button type="button" class="btn btn-xs" data-layer-op="forward" title="Bring Forward (])">↑ Fwd</button>
+              <button type="button" class="btn btn-xs" data-layer-op="front" title="Bring to Front (Ctrl+])">⤒ Front</button>
+            </div>
+          </div>
         </div>
       </div>
       ${specificHTML}
@@ -1116,14 +1414,127 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
           ? getElementRefZ(target)
           : null;
         target[field] = numericFields.has(field) ? Number(val) : val;
+        if (field === 'shaftAngle' && target.type === 'bevel_gear') {
+          const newSig = Math.max(10, Math.min(170, Number(val) || 90));
+          target.shaftAngle = newSig;
+          const bMesh = proj.meshes.find((m) => m.meshType === 'bevel' && (m.gear1Id === target.id || m.gear2Id === target.id));
+          if (bMesh) {
+            bMesh.shaftAngle = newSig;
+            const otherId = bMesh.gear1Id === target.id ? bMesh.gear2Id : bMesh.gear1Id;
+            const otherGear = proj.elements.find((x) => x.id === otherId);
+            const sMy = proj.shafts.find((s) => s.id === target.shaftId);
+            const sOther = otherGear ? proj.shafts.find((s) => s.id === otherGear.shaftId) : null;
+            if (otherGear) otherGear.shaftAngle = newSig;
+            if (sMy && sOther && sMy.id !== sOther.id) {
+              const aMy = (getShaftAngle2D(sMy) * Math.PI) / 180;
+              const aOther = (getShaftAngle2D(sOther) * Math.PI) / 180;
+              const sideMy = target.coneSide < 0 ? -1 : 1;
+              const sideOther = otherGear?.coneSide < 0 ? -1 : 1;
+              const vMyX = sideMy * Math.cos(aMy);
+              const vMyY = sideMy * Math.sin(aMy);
+              const vOx = sideOther * Math.cos(aOther);
+              const vOy = sideOther * Math.sin(aOther);
+              const cross = vOx * vMyY - vOy * vMyX;
+              const sideSign = cross >= 0 ? 1 : -1;
+              const angVO = Math.atan2(vOy, vOx) * (180 / Math.PI);
+              const targetVMyAng = angVO + sideSign * newSig;
+              const nextAng = (((targetVMyAng + (sideMy < 0 ? 180 : 0)) % 360) + 360) % 360;
+              sMy.angle2D = Number(nextAng.toFixed(2));
+              sMy.orientation = Math.abs(sMy.angle2D - 90) < 1e-3 || Math.abs(sMy.angle2D - 270) < 1e-3 ? 'vertical' : 'horizontal';
+            }
+          }
+        }
         if (prevRefZ !== null) {
           setElementRefZ(target, prevRefZ);
+        }
+        if (field === 'manualBearingSpan' || field === 'manualSpanOffset') {
+          target[field] = (val === '' || val === null || val === undefined) ? null : Number(val);
+          return;
+        }
+        if (field === 'mountingMode' || field === 'manualMountType') {
+          target[field] = val;
+          return;
         }
         if (field === 'powerSplitPct') {
           target.loadShare = Number(val) / 100;
         }
+        if (field === 'shaftId' && target.type === 'bearing') {
+          const newShaft = proj.shafts.find((s) => s.id === val);
+          const inS = target.innerRaceShaftId ? proj.shafts.find((s) => s.id === target.innerRaceShaftId) : null;
+          const outS = target.outerRaceShaftId ? proj.shafts.find((s) => s.id === target.outerRaceShaftId) : null;
+          if (inS && !areShaftsCoaxial(newShaft, inS)) {
+            target.innerRaceType = 'shaft';
+            target.innerRaceShaftId = null;
+          }
+          if (outS && !areShaftsCoaxial(newShaft, outS)) {
+            target.outerRaceType = 'housing';
+            target.outerRaceShaftId = null;
+          }
+          if (target.mountedGearId) {
+            const mg = proj.elements.find((x) => x.id === target.mountedGearId);
+            if (!mg || mg.shaftId !== val) {
+              target.mountedGearId = null;
+              if (target.outerRaceType === 'gear') target.outerRaceType = 'housing';
+            }
+          }
+          return;
+        }
+        if (field === 'innerRaceTarget') {
+          const mountedShaft = proj.shafts.find((s) => s.id === target.shaftId);
+          const mountedIsHollow = Boolean((mountedShaft?.segments || []).some((seg) => (Number(seg.idBore) || 0) > 0));
+          if (val === 'housing') {
+            target.innerRaceType = 'housing';
+            target.innerRaceShaftId = null;
+            // Keep at least one race bound to Mounted Shaft
+            const curOutType = target.outerRaceType || (target.mountedGearId ? 'gear' : 'housing');
+            const outBoundToMounted = (curOutType === 'shaft' && (!target.outerRaceShaftId || target.outerRaceShaftId === target.shaftId))
+              || curOutType === 'gear';
+            if (!outBoundToMounted && mountedIsHollow) {
+              target.outerRaceType = 'shaft';
+              target.outerRaceShaftId = null;
+              target.mountedGearId = null;
+            }
+          } else if (String(val).startsWith('shaft:')) {
+            const sid = String(val).slice(6);
+            target.innerRaceType = 'shaft';
+            target.innerRaceShaftId = sid === target.shaftId ? null : sid;
+            if (sid !== target.shaftId && mountedIsHollow) {
+              const curOutType = target.outerRaceType || (target.mountedGearId ? 'gear' : 'housing');
+              if (curOutType === 'housing') {
+                target.outerRaceType = 'shaft';
+                target.outerRaceShaftId = null;
+              }
+            }
+          }
+          return;
+        }
+        if (field === 'outerRaceTarget') {
+          if (val === 'housing') {
+            target.outerRaceType = 'housing';
+            target.outerRaceShaftId = null;
+            target.mountedGearId = null;
+            // Keep at least one race bound to Mounted Shaft
+            if (target.innerRaceType === 'housing' || (target.innerRaceShaftId && target.innerRaceShaftId !== target.shaftId)) {
+              target.innerRaceType = 'shaft';
+              target.innerRaceShaftId = null;
+            }
+          } else if (String(val).startsWith('shaft:')) {
+            const sid = String(val).slice(6);
+            target.outerRaceType = 'shaft';
+            target.outerRaceShaftId = sid === target.shaftId ? null : sid;
+            target.mountedGearId = null;
+          } else if (String(val).startsWith('gear:')) {
+            const gid = String(val).slice(5);
+            target.outerRaceType = 'gear';
+            target.outerRaceShaftId = null;
+            target.mountedGearId = gid || null;
+          }
+          return;
+        }
         if (field === 'mountedGearId') {
           target.mountedGearId = val || null;
+          target.outerRaceType = val ? 'gear' : 'housing';
+          target.outerRaceShaftId = null;
           return;
         }
         if (field === 'toothType' && val === 'spur') {
@@ -1137,6 +1548,20 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
           target.engagedGearId = getClutchActiveElementId(target);
           proj.activeOperatingStateId = null;
         }
+      });
+    });
+
+    containerEl.querySelectorAll('[data-mount-brg]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const slot = Number(sel.dataset.mountBrg);
+        const brgId = sel.value || null;
+        store.commit((proj) => {
+          const target = proj.elements.find((x) => x.id === el.id);
+          if (!target) return;
+          const prev = Array.isArray(target.supportBearingIds) ? [...target.supportBearingIds] : [null, null];
+          prev[slot] = brgId;
+          target.supportBearingIds = prev;
+        });
       });
     });
 
@@ -1183,6 +1608,42 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
         const seg = getShaftSegmentAt(sh, target.z);
         const w = getElementAxialWidth(target);
         target.z = Number((seg.zEnd - w / 2).toFixed(3));
+      });
+    });
+
+    containerEl.querySelector('#btn-toggle-hide-3d')?.addEventListener('click', () => {
+      store.commit((proj) => {
+        const target = proj.elements.find((x) => x.id === el.id);
+        if (target) target.hidden3D = !target.hidden3D;
+      }, { recordHistory: false, skipAutoAlign: true });
+    });
+
+    containerEl.querySelector('#btn-toggle-trans-3d')?.addEventListener('click', () => {
+      store.commit((proj) => {
+        const target = proj.elements.find((x) => x.id === el.id);
+        if (target) target.transparent3D = !target.transparent3D;
+      }, { recordHistory: false, skipAutoAlign: true });
+    });
+
+    containerEl.querySelectorAll('[data-layer-op]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const op = btn.dataset.layerOp;
+        store.commit((proj) => {
+          const sMap = new Map((proj.shafts || []).map((s) => [s.id, s]));
+          const targetEl = proj.elements.find((x) => x.id === el.id);
+          const tBox = targetEl ? getElement2DBox(targetEl, sMap, proj) : null;
+          const overlapIds = new Set();
+          if (tBox) {
+            for (const other of proj.elements || []) {
+              if (other.id === el.id) continue;
+              const oBox = getElement2DBox(other, sMap, proj);
+              if (oBox && oBox.x2 >= tBox.x1 && oBox.x1 <= tBox.x2 && oBox.y2 >= tBox.y1 && oBox.y1 <= tBox.y2) {
+                overlapIds.add(other.id);
+              }
+            }
+          }
+          reorderItemDrawOrder(proj, 'element', el.id, op, overlapIds);
+        }, { skipAutoAlign: true });
       });
     });
 
@@ -1293,6 +1754,14 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
       });
     });
 
+    containerEl.querySelectorAll('[data-open-mesh]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const meshId = btn.dataset.openMesh;
+        const m = store.project.meshes.find((x) => x.id === meshId);
+        if (m) onOpenDetailed?.({ kind: 'mesh', item: m });
+      });
+    });
+
     containerEl.querySelectorAll('[data-unlink-mesh]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const meshId = btn.dataset.unlinkMesh;
@@ -1386,6 +1855,19 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
     const stage = project.planetaryStages.find((p) => p.id === selection.id);
     if (!stage) return;
     const pr = kinematics.planetary.find((p) => p.stageId === stage.id);
+    const sunElP = project.elements.find((e) => e.id === stage.sunElementId);
+    const planElP = project.elements.find((e) => e.id === stage.planetElementId);
+    const carShaftP = project.shafts.find((s) => s.id === stage.carrierShaftId);
+    const pinShaftP = project.shafts.find((s) => s.id === stage.planetPinShaftId);
+    const defaultOff = Math.round(((Number(sunElP?.faceWidth) || 32) / 2) + 10);
+    const effAttachZ = (stage.carrierAttachZ !== null && stage.carrierAttachZ !== undefined && Number.isFinite(Number(stage.carrierAttachZ)))
+      ? Number(stage.carrierAttachZ)
+      : 0;
+    const carSegP = carShaftP ? getShaftSegmentAt(carShaftP, effAttachZ) : null;
+    const pinODP = pinShaftP ? getShaftSegmentAt(pinShaftP, Number(planElP?.z) || 0).od : 22;
+    const orbitRP = (sunElP && planElP) ? (getPitchDiameter(sunElP) + getPitchDiameter(planElP)) / 2 : 60;
+    const autoPlateOD = Math.round(Math.max(2 * (orbitRP + pinODP / 2 + 4), carSegP ? carSegP.od : 0));
+    const autoPlateID = carSegP ? (Number(carSegP.seg?.idBore) || 0) : 0;
     titleEl.textContent = `Planetary: ${stage.name}`;
 
     containerEl.innerHTML = `
@@ -1405,8 +1887,13 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
             </select>
           </div>
           <div class="field-row"><label>Efficiency η</label><input type="number" step="0.005" min="0.8" max="1" data-field="efficiency" value="${stage.efficiency}" /></div>
+          <div class="field-row"><label title="Signed axial distance (mm) from planetary midplane to carrier flange (+ right, − left)">Carrier Offset (mm)</label><input type="number" step="2" data-field="carrierAxialOffset" value="${Number.isFinite(Number(stage.carrierAxialOffset)) && stage.carrierAxialOffset !== null ? stage.carrierAxialOffset : defaultOff}" /></div>
+          <div class="field-row"><label title="Axial station z (mm) along carrier shaft where carrier flange attaches">Carrier Attach z (mm)</label><input type="number" step="2" min="0" data-field="carrierAttachZ" value="${effAttachZ}" /></div>
+          <div class="field-row"><label title="Carrier endplate outer diameter (mm); leave blank for Auto">Plate OD (mm)</label><input type="number" step="2" min="10" placeholder="Auto (${autoPlateOD})" data-field="carrierPlateOD" value="${stage.carrierPlateOD !== null && stage.carrierPlateOD !== undefined ? stage.carrierPlateOD : ''}" /></div>
+          <div class="field-row"><label title="Carrier endplate center bore ID (mm); leave blank to inherit carrier shaft ID bore">Plate ID Bore (mm)</label><input type="number" step="2" min="0" placeholder="Auto (${autoPlateID})" data-field="carrierPlateID" value="${stage.carrierPlateID !== null && stage.carrierPlateID !== undefined ? stage.carrierPlateID : ''}" /></div>
+          <div class="field-row"><label title="Carrier endplate axial thickness (mm)">Plate Thick (mm)</label><input type="number" step="1" min="2" placeholder="7" data-field="carrierPlateThickness" value="${stage.carrierPlateThickness !== null && stage.carrierPlateThickness !== undefined ? stage.carrierPlateThickness : ''}" /></div>
           <div class="field-row"><label>Label Size (×)</label><input type="number" step="0.1" min="0.6" max="2.2" data-field="labelScale" value="${(stage.labelScale || 1.0).toFixed(1)}" /></div>
-          <div class="field-row" style="justify-content:flex-end;"><button id="btn-reset-label" class="btn btn-sm" style="margin-top:14px;">Reset Label Pos</button></div>
+          <div class="field-row full" style="justify-content:flex-end;"><button id="btn-reset-label" class="btn btn-sm">Reset Label Pos</button></div>
         </div>
       </div>
 
@@ -1431,7 +1918,11 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
       store.commit((proj) => {
         const st = proj.planetaryStages.find((x) => x.id === stage.id);
         if (!st) return;
-        st[field] = ['numPlanets', 'Kgamma', 'efficiency', 'labelScale'].includes(field) ? Number(val) : val;
+        if (['carrierPlateOD', 'carrierPlateID', 'carrierPlateThickness'].includes(field)) {
+          st[field] = (val === '' || val === null || val === undefined) ? null : Number(val);
+        } else {
+          st[field] = ['numPlanets', 'Kgamma', 'efficiency', 'labelScale', 'carrierAxialOffset', 'carrierAttachZ'].includes(field) ? Number(val) : val;
+        }
       });
     });
 
@@ -1532,6 +2023,33 @@ export function renderInspector(containerEl, titleEl, store, { onOpenDetailed } 
           m.driverGearId = val || null;
         } else {
           m[field] = ['efficiency', 'shaftAngle', 'workingCenterDistance', 'labelScale'].includes(field) ? Number(val) : val;
+          if (field === 'shaftAngle' && m.meshType === 'bevel') {
+            const newSig = Math.max(10, Math.min(170, Number(val) || 90));
+            m.shaftAngle = newSig;
+            const bg1 = proj.elements.find((x) => x.id === m.gear1Id);
+            const bg2 = proj.elements.find((x) => x.id === m.gear2Id);
+            const s1 = bg1 ? proj.shafts.find((s) => s.id === bg1.shaftId) : null;
+            const s2 = bg2 ? proj.shafts.find((s) => s.id === bg2.shaftId) : null;
+            if (bg1) bg1.shaftAngle = newSig;
+            if (bg2) bg2.shaftAngle = newSig;
+            if (s1 && s2 && s1.id !== s2.id) {
+              const a1 = (getShaftAngle2D(s1) * Math.PI) / 180;
+              const a2 = (getShaftAngle2D(s2) * Math.PI) / 180;
+              const side1 = bg1.coneSide < 0 ? -1 : 1;
+              const side2 = bg2.coneSide < 0 ? -1 : 1;
+              const v1x = side1 * Math.cos(a1);
+              const v1y = side1 * Math.sin(a1);
+              const v2x = side2 * Math.cos(a2);
+              const v2y = side2 * Math.sin(a2);
+              const cross = v2x * v1y - v2y * v1x;
+              const sideSign = cross >= 0 ? 1 : -1;
+              const angV2 = Math.atan2(v2y, v2x) * (180 / Math.PI);
+              const targetV1Ang = angV2 + sideSign * newSig;
+              const nextAng = (((targetV1Ang + (side1 < 0 ? 180 : 0)) % 360) + 360) % 360;
+              s1.angle2D = Number(nextAng.toFixed(2));
+              s1.orientation = Math.abs(s1.angle2D - 90) < 1e-3 || Math.abs(s1.angle2D - 270) < 1e-3 ? 'vertical' : 'horizontal';
+            }
+          }
         }
       });
     });

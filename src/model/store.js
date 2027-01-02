@@ -5,13 +5,194 @@
 import { solveKinematics } from '../solver/kinematics.js';
 import { solveAllShaftsFEA } from '../solver/shaft-fea.js';
 import { solveSystemLife } from '../solver/system-life.js';
-import { validateProject, nextId, getShaftTotalLength, getShaftAngle2D } from './schema.js';
+import { validateProject, nextId, getShaftTotalLength, getShaftAngle2D, syncBevelMeshShaftAngles } from './schema.js';
 import { buildPreset } from './presets.js';
+import { snapMeshesAndAlignShafts } from '../sketcher/layout.js';
 
 const MAX_HISTORY = 60;
 
 function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
+}
+
+const COSMETIC_KEYS = new Set([
+  'name', 'labelOffset', 'labelScale', 'drawOrder', 'hidden3D', 'transparent3D', 'ratings', 'detailedPayload'
+]);
+
+function stripCosmetic(obj, extraSkip = null) {
+  if (!obj || typeof obj !== 'object') return obj;
+  const out = {};
+  for (const k of Object.keys(obj)) {
+    if (COSMETIC_KEYS.has(k) || (extraSkip && extraSkip.has(k))) continue;
+    out[k] = obj[k];
+  }
+  return out;
+}
+
+const SHAFT_COSMETIC_EXTRA = new Set(['x', 'y']);
+const GEAR_MAT_ONLY_SKIP = new Set(['materialQuality']);
+
+/**
+ * Snapshot both global (kinematic / load / ratio / topology) state and per-component local state
+ * so edits invalidate ONLY the affected ratings (local shaft/bearing/mesh) unless a global
+ * kinematic or load-spectrum parameter changed.
+ */
+function captureEngineeringSnapshot(project) {
+  if (!project) return null;
+
+  const globalObj = {
+    useLoadSpectrum: Boolean(project.useLoadSpectrum),
+    applicationFactor: project.applicationFactor ?? 1.0,
+    loadSpectrum: project.loadSpectrum || [],
+    shaftIds: (project.shafts || []).map((s) => s.id),
+    elementIds: (project.elements || []).map((e) => e.id),
+    meshKin: (project.meshes || []).map((m) => ({
+      id: m.id, gear1Id: m.gear1Id, gear2Id: m.gear2Id, meshType: m.meshType,
+      efficiency: m.efficiency, shaftAngle: m.shaftAngle, workingCenterDistance: m.workingCenterDistance
+    })),
+    planetaryKin: (project.planetaryStages || []).map((p) => ({
+      id: p.id, sunShaftId: p.sunShaftId, carrierShaftId: p.carrierShaftId, ringShaftId: p.ringShaftId,
+      sunElementId: p.sunElementId, planetElementId: p.planetElementId, ringElementId: p.ringElementId,
+      numPlanets: p.numPlanets, fixedMember: p.fixedMember, Kgamma: p.Kgamma, efficiency: p.efficiency
+    })),
+    elementKin: (project.elements || []).map((e) => {
+      if (e.type === 'power_input') {
+        return { id: e.id, shaftId: e.shaftId, powerKW: e.powerKW, speedRPM: e.speedRPM, direction: e.direction, controlMode: e.controlMode, hubConnection: e.hubConnection };
+      }
+      if (e.type === 'power_output') {
+        return { id: e.id, shaftId: e.shaftId, powerSplitPct: e.powerSplitPct, loadShare: e.loadShare, loadMode: e.loadMode, loadTorqueNm: e.loadTorqueNm, hubConnection: e.hubConnection };
+      }
+      if (e.type === 'coupling') {
+        return { id: e.id, shaftId: e.shaftId, linkedShaftId: e.linkedShaftId, couplingType: e.couplingType, clutchState: e.clutchState, engagedGearId: e.engagedGearId, engagedElement1Id: e.engagedElement1Id, engagedElement2Id: e.engagedElement2Id, engagedElement3Id: e.engagedElement3Id };
+      }
+      if (e.type === 'ground_mount') {
+        return { id: e.id, shaftId: e.shaftId };
+      }
+      if (e.type === 'cylindrical_gear' || e.type === 'bevel_gear') {
+        return {
+          id: e.id, shaftId: e.shaftId, teeth: e.teeth, module: e.module, pressureAngle: e.pressureAngle,
+          helixAngle: e.helixAngle, spiralAngle: e.spiralAngle, hand: e.hand, toothType: e.toothType,
+          shaftAngle: e.shaftAngle, gearRole: e.gearRole, hubConnection: e.hubConnection, profileShift: e.profileShift
+        };
+      }
+      return { id: e.id, shaftId: e.shaftId, type: e.type };
+    })
+  };
+
+  const shaftSig = new Map();
+  for (const s of project.shafts || []) shaftSig.set(s.id, JSON.stringify(stripCosmetic(s, SHAFT_COSMETIC_EXTRA)));
+
+  const elSig = new Map();
+  const elSigNoMat = new Map();
+  for (const e of project.elements || []) {
+    elSig.set(e.id, JSON.stringify(stripCosmetic(e)));
+    elSigNoMat.set(e.id, JSON.stringify(stripCosmetic(e, GEAR_MAT_ONLY_SKIP)));
+  }
+
+  const meshSig = new Map();
+  for (const m of project.meshes || []) meshSig.set(m.id, JSON.stringify(stripCosmetic(m)));
+
+  const planSig = new Map();
+  for (const p of project.planetaryStages || []) planSig.set(p.id, JSON.stringify(stripCosmetic(p)));
+
+  return { globalSig: JSON.stringify(globalObj), shaftSig, elSig, elSigNoMat, meshSig, planSig };
+}
+
+function clearAllRatings(project) {
+  for (const m of project.meshes || []) if (m.ratings) m.ratings = null;
+  for (const p of project.planetaryStages || []) if (p.ratings) p.ratings = null;
+  for (const s of project.shafts || []) if (s.ratings) s.ratings = null;
+  for (const e of project.elements || []) if (e.ratings) e.ratings = null;
+}
+
+function invalidateAffectedRatings(project, beforeSnap) {
+  if (!beforeSnap) return;
+  const afterSnap = captureEngineeringSnapshot(project);
+  if (!afterSnap) return;
+
+  // Any global kinematic, load-spectrum, ratio, or topology change invalidates all ratings
+  if (afterSnap.globalSig !== beforeSnap.globalSig) {
+    clearAllRatings(project);
+    return;
+  }
+
+  const dirtyShafts = new Set();
+  const dirtyElements = new Set();
+  const dirtyMeshes = new Set();
+  const dirtyPlanetary = new Set();
+
+  const markShaftFamily = (shaftId) => {
+    if (!shaftId) return;
+    dirtyShafts.add(shaftId);
+    for (const e of project.elements || []) {
+      if (e.shaftId === shaftId && e.type === 'bearing') dirtyElements.add(e.id);
+    }
+    const shaftGearIds = new Set(
+      (project.elements || []).filter((e) => e.shaftId === shaftId && (e.type === 'cylindrical_gear' || e.type === 'bevel_gear')).map((e) => e.id)
+    );
+    for (const m of project.meshes || []) {
+      if (shaftGearIds.has(m.gear1Id) || shaftGearIds.has(m.gear2Id)) dirtyMeshes.add(m.id);
+    }
+    for (const p of project.planetaryStages || []) {
+      if (p.sunShaftId === shaftId || p.carrierShaftId === shaftId || p.ringShaftId === shaftId || p.planetPinShaftId === shaftId) {
+        dirtyPlanetary.add(p.id);
+      }
+    }
+  };
+
+  const markGearMeshesAndStages = (gearId) => {
+    for (const m of project.meshes || []) {
+      if (m.gear1Id === gearId || m.gear2Id === gearId) dirtyMeshes.add(m.id);
+    }
+    for (const p of project.planetaryStages || []) {
+      if (p.sunElementId === gearId || p.planetElementId === gearId || p.ringElementId === gearId) {
+        dirtyPlanetary.add(p.id);
+      }
+    }
+  };
+
+  // 1. Check local shaft edits (segments, bores, material, 3D angle, etc.)
+  for (const s of project.shafts || []) {
+    if (afterSnap.shaftSig.get(s.id) !== beforeSnap.shaftSig.get(s.id)) {
+      markShaftFamily(s.id);
+    }
+  }
+
+  // 2. Check local element edits (z position, faceWidth, bore, bearing geometry, materialQuality, mountingMode, etc.)
+  for (const e of project.elements || []) {
+    if (afterSnap.elSig.get(e.id) === beforeSnap.elSig.get(e.id)) continue;
+    dirtyElements.add(e.id);
+    const matOnly = (e.type === 'cylindrical_gear' || e.type === 'bevel_gear')
+      && afterSnap.elSigNoMat.get(e.id) === beforeSnap.elSigNoMat.get(e.id);
+    if (matOnly) {
+      // Only material quality changed -> only meshes/planetary stages using this gear need re-rating
+      markGearMeshesAndStages(e.id);
+    } else {
+      markShaftFamily(e.shaftId);
+      if (e.type === 'cylindrical_gear' || e.type === 'bevel_gear') {
+        markGearMeshesAndStages(e.id);
+      }
+    }
+  }
+
+  // 3. Check local mesh edits (blankOpts, axialAlignment, driverGearId)
+  for (const m of project.meshes || []) {
+    if (afterSnap.meshSig.get(m.id) !== beforeSnap.meshSig.get(m.id)) {
+      dirtyMeshes.add(m.id);
+    }
+  }
+
+  // 4. Check local planetary stage edits (carrier plate dims, axial offset)
+  for (const p of project.planetaryStages || []) {
+    if (afterSnap.planSig.get(p.id) !== beforeSnap.planSig.get(p.id)) {
+      dirtyPlanetary.add(p.id);
+    }
+  }
+
+  for (const s of project.shafts || []) if (dirtyShafts.has(s.id) && s.ratings) s.ratings = null;
+  for (const e of project.elements || []) if (dirtyElements.has(e.id) && e.ratings) e.ratings = null;
+  for (const m of project.meshes || []) if (dirtyMeshes.has(m.id) && m.ratings) m.ratings = null;
+  for (const p of project.planetaryStages || []) if (dirtyPlanetary.has(p.id) && p.ratings) p.ratings = null;
 }
 
 export class GearboxStore {
@@ -20,6 +201,8 @@ export class GearboxStore {
     this.selection = null; // primary selection: { kind: 'shaft' | 'element' | 'mesh' | 'planetary' | 'group', id: string }
     this.multiSelection = []; // full selection set for Ctrl+Click & Shift+Drag marquee
     this.editingGroupId = null; // non-null when editing a locked group in-place without ungrouping
+    this.meshesSnapped = false; // toggle state between snapped meshes and saved manual shaft layout
+    this._savedManualShaftLayout = null; // Map<shaftId, { x, y }> saved when toggling Snap Meshes ON
     this.kinematics = solveKinematics(this.project);
     this.fea = solveAllShaftsFEA(this.project, this.kinematics);
     this.systemLife = solveSystemLife(this.project, this.kinematics, this.fea);
@@ -42,8 +225,19 @@ export class GearboxStore {
     for (const fn of this.listeners) fn(this);
   }
 
-  commit(mutator, { recordHistory = true, skipGroupModified = false } = {}) {
+  commit(mutator, { recordHistory = true, skipGroupModified = false, skipAutoAlign = false, manualShaftMove = false, preserveRatings = false } = {}) {
+    const beforeSnap = preserveRatings ? null : captureEngineeringSnapshot(this.project);
     mutator(this.project);
+    syncBevelMeshShaftAngles(this.project);
+    if (!preserveRatings) {
+      invalidateAffectedRatings(this.project, beforeSnap);
+    }
+    if (manualShaftMove && this.meshesSnapped) {
+      this.meshesSnapped = false;
+      this._savedManualShaftLayout = null;
+    } else if (this.meshesSnapped && !skipAutoAlign) {
+      snapMeshesAndAlignShafts(this.project);
+    }
     if (!skipGroupModified && this.editingGroupId) {
       const grp = (this.project.groups || []).find((g) => g.id === this.editingGroupId);
       if (grp) grp.modified = true;
@@ -81,9 +275,45 @@ export class GearboxStore {
     this.selection = null;
     this.multiSelection = [];
     this.editingGroupId = null;
+    this.meshesSnapped = false;
+    this._savedManualShaftLayout = null;
     this.history = [deepClone(this.project)];
     this.historyIndex = 0;
     this.notify();
+  }
+
+  /**
+   * Toggle between snapped mesh alignment and the user's saved manual spaced-out shaft layout.
+   * Returns { snapped: boolean, movedCount: number }.
+   */
+  toggleSnapMeshes() {
+    let movedCount = 0;
+    if (!this.meshesSnapped) {
+      this._savedManualShaftLayout = new Map(
+        (this.project.shafts || []).map((s) => [s.id, { x: s.x, y: s.y }])
+      );
+      this.meshesSnapped = true;
+      this.commit((proj) => {
+        const res = snapMeshesAndAlignShafts(proj);
+        movedCount = res.movedCount;
+      }, { skipAutoAlign: true });
+      return { snapped: true, movedCount };
+    }
+
+    const saved = this._savedManualShaftLayout;
+    this.meshesSnapped = false;
+    this.commit((proj) => {
+      if (!saved) return;
+      for (const s of proj.shafts || []) {
+        const pos = saved.get(s.id);
+        if (pos && (Math.abs(s.x - pos.x) > 0.1 || Math.abs(s.y - pos.y) > 0.1)) {
+          s.x = pos.x;
+          s.y = pos.y;
+          movedCount += 1;
+        }
+      }
+    }, { skipAutoAlign: true });
+    return { snapped: false, movedCount };
   }
 
   loadPreset(presetId) {
@@ -642,7 +872,7 @@ export class GearboxStore {
       };
       proj.groups.push(insertedGroup);
       this._applyGroupPrefix(proj, insertedGroup, null, insertedGroup.name);
-    }, { recordHistory });
+    }, { recordHistory, skipAutoAlign: true });
 
     if (insertedGroup) this.setSelection({ kind: 'group', id: insertedGroup.id });
     return insertedGroup;

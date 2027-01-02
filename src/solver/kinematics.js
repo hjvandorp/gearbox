@@ -10,7 +10,7 @@
  *    per-planet mesh forces with K_γ, carrier pin reaction)
  */
 
-import { getPitchDiameter, isElementConnectedToShaft, isGearConnectedToShaft, needsSimultaneousKinematics } from '../model/schema.js';
+import { getPitchDiameter, isElementConnectedToShaft, isGearConnectedToShaft, needsSimultaneousKinematics, annotateGearMeshStats } from '../model/schema.js';
 import { solveSimultaneousKinematics } from './planetary-matrix.js';
 
 const DEG2RAD = Math.PI / 180;
@@ -585,10 +585,13 @@ export function solveKinematics(project) {
     ? totalOutputPowerKW / totalInputPowerKW
     : null;
 
+  const gearMeshStatsById = annotateGearMeshStats(meshResults);
+
   return {
     shafts: Array.from(shaftResults.values()),
     shaftsById: shaftResults,
     meshes: meshResults,
+    gearMeshStatsById,
     planetary: planetaryResults,
     outputs: outputResults,
     summary: {

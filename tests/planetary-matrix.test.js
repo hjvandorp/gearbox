@@ -158,8 +158,8 @@ test('Under-constrained 2-DOF planetary without second speed input emits clear D
   assert.ok(k.warnings.some((w) => w.includes('unconstrained degree')), `Expected DOF warning, got: ${k.warnings.join('; ')}`);
 });
 
-test('All 7 starter presets (including Hybrid, Hydraulic IVT, and 2-Stage Wheel Drive) validate with 0 warnings and solve cleanly', () => {
-  assert.equal(PRESET_LIST.length, 7);
+test('All 8 starter presets (including Hybrid, Hydraulic IVT, Wheel Drive, and Bogie Tandem Axle) validate with 0 warnings and solve cleanly', () => {
+  assert.equal(PRESET_LIST.length, 8);
   for (const p of PRESET_LIST) {
     const proj = buildPreset(p.id);
     const val = validateProject(proj);
@@ -172,4 +172,57 @@ test('All 7 starter presets (including Hybrid, Hydraulic IVT, and 2-Stage Wheel 
   // Spot-check exact coupled ratio of wheel-drive-2stage preset
   const wdKin = solveKinematics(buildPreset('wheel-drive-2stage'));
   assertClose(wdKin.summary.overallRatio, -22.0, 1e-4, 'wheel-drive-2stage preset ratio = -22.0');
+
+  // Spot-check Full Bogie Tandem Axle preset: 37/9 * 49/29 * (1 + 73/15) = 40.74585:1, 4 wheels (12.5/37.5/12.5/37.5%), 12 idlers YM=0.7
+  const bgProj = buildPreset('bogie-tandem-axle');
+  const bgKin = solveKinematics(bgProj);
+  const expectedBogieRatio = (37 / 9) * (49 / 29) * (1 + 73 / 15);
+  assertClose(Math.abs(bgKin.summary.overallRatio), expectedBogieRatio, 1e-3, 'bogie-tandem-axle overall ratio');
+  assert.equal(bgKin.outputs.length, 4, '4 wheel-end outputs');
+  const splits = bgKin.outputs.map((o) => o.powerSplitPct).sort((a, b) => a - b);
+  assert.deepEqual(splits, [12.5, 12.5, 37.5, 37.5], '50/50 L-R, 25/75 F-R wheel power splits');
+  assert.equal(bgKin.gearMeshStatsById.get('g_bg_lin').contactsPerRev, 2, 'Left bogie input pinion sees 2 meshes/rev');
+  assert.equal(bgKin.gearMeshStatsById.get('g_bg_rin').contactsPerRev, 2, 'Right bogie input pinion sees 2 meshes/rev');
+  assert.equal(bgKin.gearMeshStatsById.get('g_bg_lf_i2').isIdler, true, 'Walking-beam idlers flagged as idlers');
+  assert.equal(bgKin.gearMeshStatsById.get('g_bg_lf_i2').YM, 0.7, 'Walking-beam idlers get YM=0.7');
+  assert.equal(bgProj.useLoadSpectrum, true);
+  assert.equal(bgProj.loadSpectrum.length, 4);
+});
+
+test('Reworked 4-shaft Power-Split Hybrid (e-CVT) preset solves MG1 + ICE + MG2 power_assist and load spectrum', () => {
+  const proj = buildPreset('hybrid-power-split');
+  const val = validateProject(proj);
+  assert.equal(val.warnings.length, 0, `e-CVT preset should validate with 0 warnings, got: ${val.warnings.join('; ')}`);
+
+  // Verify load spectrum: 49.5% city, 49.5% highway, 1% full-power accel
+  assert.equal(proj.useLoadSpectrum, true);
+  assert.equal(proj.loadSpectrum.length, 3);
+  const freqSum = proj.loadSpectrum.reduce((s, b) => s + b.frequency, 0);
+  assertClose(freqSum, 1.0, 1e-6, 'Load spectrum frequency sum');
+
+  const kin = solveKinematics(proj);
+  assert.equal(kin.warnings.length, 0, `e-CVT kinematics should have 0 warnings, got: ${kin.warnings.join('; ')}`);
+
+  // Exact Willis ring speed: R = 86 / 34
+  const R = 86 / 34;
+  const expRingRPM = ((1 + R) * 6000 - 9000) / R;
+  const expCntRPM = -expRingRPM * (59 / 77);
+  const expMG2RPM = -expCntRPM * (86 / 26);
+  const expAxleRPM = -expCntRPM * (22 / 69);
+
+  assertClose(kin.shaftsById.get('sh_hyb_ring').speedRPM, expRingRPM, 1e-2, 'Ring / G6 speed');
+  assertClose(kin.shaftsById.get('sh_hyb_cnt').speedRPM, expCntRPM, 1e-2, 'Countershaft (G2/G3/G4) speed');
+  assertClose(kin.shaftsById.get('sh_hyb_mg2').speedRPM, expMG2RPM, 1e-2, 'MG2 (G1) follows geared speed');
+  assertClose(kin.shaftsById.get('sh_hyb_diff').speedRPM, expAxleRPM, 1e-2, 'Differential (G5) axle speed');
+
+  // Verify power conservation: ICE (110 kW) + MG1 (generating < 0) + MG2 (+75 kW) = Axle output power
+  const iceRes = kin.inputs.find((x) => x.elementId === 'in_ice');
+  const mg1Res = kin.inputs.find((x) => x.elementId === 'in_mg1');
+  const mg2Res = kin.inputs.find((x) => x.elementId === 'in_mg2');
+  const outRes = kin.outputs.find((x) => x.elementId === 'out_hyb');
+
+  assert.equal(mg1Res.modeLabel, 'Generating');
+  assert.equal(mg2Res.modeLabel, 'Assisting');
+  assertClose(mg2Res.powerKW, 75, 1e-3, 'MG2 assist power');
+  assertClose(iceRes.powerKW + mg1Res.powerKW + mg2Res.powerKW, outRes.powerKW, 0.2, 'Exact system power balance');
 });

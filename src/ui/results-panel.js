@@ -2,7 +2,7 @@
  * results-panel.js — KPI Strip & Live Kinematics / Power-Flow Results Drawer.
  */
 
-import { formatQty, getShaftTotalLength, getPitchDiameter, getShaftDiameterAt } from '../model/schema.js';
+import { formatQty, getShaftTotalLength, getPitchDiameter, getShaftDiameterAt, getShaftConnectionLabel } from '../model/schema.js';
 
 export function renderKPIStrip(containerEl, store) {
   const { kinematics, fea, systemLife, project } = store;
@@ -45,7 +45,7 @@ export function renderKPIStrip(containerEl, store) {
   `;
 }
 
-export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onOpenDetailed } = {}) {
+export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onOpenDetailed, batchRatingState = null, onRunAllRatings = null, onCancelBatchRatings = null } = {}) {
   const { kinematics, validation, project } = store;
   const unitSys = project.meta?.unitSystem || 'metric';
 
@@ -138,6 +138,15 @@ export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onO
       return;
     }
 
+    const fmtTrainNotes = (m) => {
+      const notes = [];
+      if (m.driverIsIdler) notes.push('G1: Idler Y_M=0.7');
+      else if ((m.driverContactsPerRev || 1) > 1) notes.push(`G1: ${m.driverContactsPerRev}×/rev`);
+      if (m.drivenIsIdler) notes.push('G2: Idler Y_M=0.7');
+      else if ((m.drivenContactsPerRev || 1) > 1) notes.push(`G2: ${m.drivenContactsPerRev}×/rev`);
+      return notes.length ? notes.join(' · ') : '—';
+    };
+
     const rows = kinematics.meshes.map((m) => {
       const mis = store.fea?.meshMisalignmentById?.get(m.meshId);
       const fmaStr = mis ? formatQty(mis.fmaUm, 'microLength', unitSys) : '—';
@@ -152,6 +161,7 @@ export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onO
           <td>${formatQty(m.Fa, 'force', unitSys)}</td>
           <td>${formatQty(m.vt, 'velocity', unitSys)}</td>
           <td>${fmaStr}</td>
+          <td style="font-size:11px;color:var(--result-accent);">${fmtTrainNotes(m)}</td>
         </tr>
       `;
     }).join('');
@@ -159,7 +169,7 @@ export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onO
     containerEl.innerHTML = `${warnHTML}
       <table class="data-table">
         <thead>
-          <tr><th>Mesh</th><th>Type</th><th>z₁ / z₂</th><th>Ratio u</th><th>F_t</th><th>F_r</th><th>F_a</th><th>v_t</th><th>Mesh f_ma</th></tr>
+          <tr><th>Mesh</th><th>Type</th><th>z₁ / z₂</th><th>Ratio u</th><th>F_t</th><th>F_r</th><th>F_a</th><th>v_t</th><th>Mesh f_ma</th><th>Train / Fatigue</th></tr>
         </thead>
         <tbody>${rows}</tbody>
       </table>
@@ -232,6 +242,12 @@ export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onO
 
     for (const m of project.meshes || []) {
       const r = m.ratings;
+      const mr = (kinematics.meshes || []).find((x) => x.meshId === m.id);
+      const notes = [];
+      if (mr?.driverIsIdler) notes.push('G1: Idler Y_M=0.7');
+      else if ((mr?.driverContactsPerRev || 1) > 1) notes.push(`G1: ${mr.driverContactsPerRev}×/rev`);
+      if (mr?.drivenIsIdler) notes.push('G2: Idler Y_M=0.7');
+      else if ((mr?.drivenContactsPerRev || 1) > 1) notes.push(`G2: ${mr.drivenContactsPerRev}×/rev`);
       items.push({
         kind: 'mesh',
         item: m,
@@ -240,7 +256,7 @@ export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onO
         status: r ? 'Synced ✓' : 'Not Rated',
         metric1: r && Number.isFinite(r.SH) ? `S_H = ${r.SH.toFixed(2)}` : '—',
         metric2: r && Number.isFinite(r.SF) ? `S_F = ${r.SF.toFixed(2)}` : '—',
-        metric3: '—'
+        metric3: notes.length ? notes.join(' · ') : '—'
       });
     }
 
@@ -298,7 +314,28 @@ export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onO
       </tr>
     `).join('');
 
-    containerEl.innerHTML = `${warnHTML}
+    const unratedCount = items.filter((it) => !it.status.includes('Synced')).length;
+    const isBatch = Boolean(batchRatingState?.running);
+    const pct = batchRatingState?.total > 0 ? Math.round((batchRatingState.done / batchRatingState.total) * 100) : 0;
+    const batchBarHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;background:var(--card-bg);border-bottom:1px solid var(--card-border);flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" id="btn-run-all-ratings" class="btn btn-xs btn-primary" ${isBatch || items.length === 0 ? 'disabled' : ''} title="Run detailed calculations sequentially for all gears, planetaries, shafts, and bearings">▶ Run All Ratings (${items.length})</button>
+          <button type="button" id="btn-run-unrated-ratings" class="btn btn-xs" ${isBatch || unratedCount === 0 ? 'disabled' : ''} title="Run detailed calculations only for components currently marked Not Rated">Rate Unrated (${unratedCount})</button>
+          ${isBatch ? `<button type="button" id="btn-cancel-batch-ratings" class="btn btn-xs btn-danger">Cancel</button>` : ''}
+        </div>
+        ${isBatch ? `
+          <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-main);min-width:220px;">
+            <span>Rating ${Math.min(batchRatingState.total, batchRatingState.done + 1)} / ${batchRatingState.total}: <strong>${batchRatingState.currentName || ''}</strong></span>
+            <div style="width:90px;height:6px;background:var(--surface-raised);border-radius:3px;overflow:hidden;border:1px solid var(--card-border);">
+              <div style="width:${pct}%;height:100%;background:var(--primary-color);transition:width 0.15s ease;"></div>
+            </div>
+          </div>
+        ` : `<span style="font-size:11px;color:var(--text-muted);">${items.length - unratedCount} / ${items.length} synced</span>`}
+      </div>
+    `;
+
+    containerEl.innerHTML = `${warnHTML}${batchBarHTML}
       <table class="data-table">
         <thead>
           <tr><th>Component</th><th>Standard / Type</th><th>Status</th><th>Primary Rating</th><th>Secondary</th><th>Intrinsic</th><th>Action</th></tr>
@@ -306,6 +343,10 @@ export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onO
         <tbody>${rows}</tbody>
       </table>
     `;
+
+    containerEl.querySelector('#btn-run-all-ratings')?.addEventListener('click', () => onRunAllRatings?.({ onlyUnrated: false }));
+    containerEl.querySelector('#btn-run-unrated-ratings')?.addEventListener('click', () => onRunAllRatings?.({ onlyUnrated: true }));
+    containerEl.querySelector('#btn-cancel-batch-ratings')?.addEventListener('click', () => onCancelBatchRatings?.());
 
     containerEl.querySelectorAll('[data-open-rating-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -380,7 +421,7 @@ export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onO
         const bore = Number(el.bore) > 0 ? Number(el.bore) : shOD;
         category = el.type === 'bevel_gear' ? 'Bevel Gear' : (el.gearRole === 'ring' ? 'Internal Ring Gear' : 'Cylindrical Gear');
         dims = `z=${el.teeth}, m=${el.module}, b=${b} mm, d=${dp.toFixed(1)} mm`;
-        spec = `${el.toothType || 'helical'} · ${el.hubConnection === 'free' ? 'Free/Idler' : 'Fixed'}`;
+        spec = `${el.toothType || 'helical'} · ${getShaftConnectionLabel(el.hubConnection)}`;
         const vol = el.gearRole === 'ring'
           ? (Math.PI / 4) * ((dp + 6 * el.module) ** 2 - dp * dp) * b
           : (Math.PI / 4) * Math.max(0, dp * dp - bore * bore) * b;
@@ -417,12 +458,25 @@ export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onO
 
     const totalMassKg = bomItems.reduce((sum, it) => sum + (it.massKg || 0), 0);
     const totalParts = bomItems.reduce((sum, it) => sum + it.qty, 0);
+    const hasCustom3D = bomItems.some((it) => it.item?.hidden3D || it.item?.transparent3D);
+
+    const ICON_EYE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
+    const ICON_EYE_OFF = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94M9.9 4.24A10.8 10.8 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+    const ICON_TRANS = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:block;"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>`;
 
     const rows = bomItems.map((it, idx) => {
       const isSel = store.isSelected(it.kind, it.id);
+      const isHid = Boolean(it.item?.hidden3D);
+      const isTrans = Boolean(it.item?.transparent3D);
       return `
-        <tr data-bom-idx="${idx}" class="bom-row ${isSel ? 'is-selected' : ''}" style="cursor:pointer;${isSel ? 'background:rgba(255,128,13,0.18);' : ''}" title="Click to select in 2D & 3D · Double-click for detailed design">
+        <tr data-bom-idx="${idx}" class="bom-row ${isSel ? 'is-selected' : ''}" style="cursor:pointer;${isSel ? 'background:rgba(255,128,13,0.18);' : ''}${isHid ? 'opacity:0.52;' : ''}" title="Click to select in 2D & 3D · Double-click for detailed design">
           <td><strong>${it.code}</strong></td>
+          <td style="white-space:nowrap;">
+            <div style="display:inline-flex;gap:3px;align-items:center;">
+              <button type="button" class="btn btn-xs ${isHid ? 'active' : ''}" data-bom-vis="${idx}" title="${isHid ? 'Show in 3D' : 'Hide in 3D'}" style="padding:2px 4px;display:inline-flex;align-items:center;justify-content:center;">${isHid ? ICON_EYE_OFF : ICON_EYE}</button>
+              <button type="button" class="btn btn-xs ${isTrans ? 'active' : ''}" data-bom-trans="${idx}" title="${isTrans ? 'Make opaque in 3D' : 'Make transparent in 3D'}" style="padding:2px 4px;display:inline-flex;align-items:center;justify-content:center;">${ICON_TRANS}</button>
+            </div>
+          </td>
           <td><strong>${it.name}</strong></td>
           <td>${it.category}</td>
           <td>${it.qty}</td>
@@ -434,17 +488,55 @@ export function renderResultsPanel(containerEl, badgeEl, activeTab, store, { onO
     }).join('');
 
     containerEl.innerHTML = `${warnHTML}
-      <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 8px;background:#e8ecf1;border-bottom:1px solid var(--card-border);font-size:11.5px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 8px;background:#e8ecf1;border-bottom:1px solid var(--card-border);font-size:11.5px;gap:8px;">
         <span>Total Line Items: <strong>${bomItems.length}</strong> (${totalParts} parts) · Est. Rotating/Component Mass: <strong>${totalMassKg.toFixed(2)} kg</strong></span>
-        <button id="btn-export-bom-csv" type="button" class="btn btn-xs btn-primary">Export BOM (.csv)</button>
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${hasCustom3D ? '<button id="btn-reset-3d-vis" type="button" class="btn btn-xs" title="Show all hidden components and reset transparency in 3D">Reset 3D View</button>' : ''}
+          <button id="btn-export-bom-csv" type="button" class="btn btn-xs btn-primary">Export BOM (.csv)</button>
+        </div>
       </div>
       <table class="data-table">
         <thead>
-          <tr><th>Code</th><th>Component</th><th>Category</th><th>Qty</th><th>Key Dimensions</th><th>Material / Spec</th><th>Est. Mass</th></tr>
+          <tr><th>Code</th><th>3D</th><th>Component</th><th>Category</th><th>Qty</th><th>Key Dimensions</th><th>Material / Spec</th><th>Est. Mass</th></tr>
         </thead>
         <tbody>${rows}</tbody>
       </table>
     `;
+
+    containerEl.querySelectorAll('[data-bom-vis]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const entry = bomItems[Number(btn.dataset.bomVis)];
+        if (!entry) return;
+        store.commit((proj) => {
+          const target = entry.kind === 'shaft'
+            ? proj.shafts.find((s) => s.id === entry.id)
+            : proj.elements.find((el) => el.id === entry.id);
+          if (target) target.hidden3D = !target.hidden3D;
+        }, { recordHistory: false, skipAutoAlign: true });
+      });
+    });
+
+    containerEl.querySelectorAll('[data-bom-trans]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const entry = bomItems[Number(btn.dataset.bomTrans)];
+        if (!entry) return;
+        store.commit((proj) => {
+          const target = entry.kind === 'shaft'
+            ? proj.shafts.find((s) => s.id === entry.id)
+            : proj.elements.find((el) => el.id === entry.id);
+          if (target) target.transparent3D = !target.transparent3D;
+        }, { recordHistory: false, skipAutoAlign: true });
+      });
+    });
+
+    containerEl.querySelector('#btn-reset-3d-vis')?.addEventListener('click', () => {
+      store.commit((proj) => {
+        for (const s of proj.shafts || []) { s.hidden3D = false; s.transparent3D = false; }
+        for (const el of proj.elements || []) { el.hidden3D = false; el.transparent3D = false; }
+      }, { recordHistory: false, skipAutoAlign: true });
+    });
 
     containerEl.querySelectorAll('[data-bom-idx]').forEach((row) => {
       row.addEventListener('click', (e) => {

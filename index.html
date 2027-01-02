@@ -53,6 +53,7 @@
       <button id="btn-open" class="btn" title="Open a .gbx project file (Ctrl+O)">Open</button>
       <button id="btn-save" class="btn btn-primary" title="Save current .gbx project (Ctrl+S)">Save</button>
       <button id="btn-save-as" class="btn" title="Save project as a new .gbx file (Ctrl+Shift+S)">Save As</button>
+      <button id="btn-help" class="btn btn-icon btn-help" title="Quick Help, User Manual &amp; About (F1 / ?)" aria-label="Help, User Manual, and About">?</button>
       <span id="runtime-badge" class="runtime-badge">Web Browser</span>
     </div>
   </header>
@@ -69,9 +70,8 @@
       <div class="palette-section">
         <div class="section-label">Add Structure</div>
         <div class="action-grid">
-          <button id="btn-add-shaft" class="btn btn-sm">+ Parallel Shaft</button>
-          <button id="btn-add-bevel-shaft" class="btn btn-sm">+ 90° Bevel Shaft</button>
-          <button id="btn-add-planetary" class="btn btn-sm btn-accent-outline">+ Planetary Stage</button>
+          <button id="btn-add-shaft" class="btn btn-sm">+ Shaft</button>
+          <button id="btn-add-planetary" class="btn btn-sm">+ Planetary Stage</button>
           <button id="btn-insert-group" class="btn btn-sm" title="Insert a saved Sub-Assembly Group (.gbxgroup)">+ Insert Group (.gbxgroup)</button>
         </div>
       </div>
@@ -84,10 +84,8 @@
       <div class="palette-section">
         <div class="section-label">Viewport &amp; Labels</div>
         <div class="action-grid two-col">
-          <button id="btn-fit" class="btn btn-sm">Fit View</button>
-          <button id="btn-zoom-in" class="btn btn-sm">Zoom +</button>
-          <button id="btn-zoom-out" class="btn btn-sm">Zoom −</button>
           <button id="btn-toggle-grid" class="btn btn-sm active">Grid</button>
+          <button id="btn-snap-meshes" class="btn btn-sm" title="Toggle between snapped mesh alignment and your manual spaced-out shaft layout">Snap Meshes</button>
         </div>
         <div class="slider-row">
           <label for="fea-overlay-select">FEA Shaft Overlay</label>
@@ -151,8 +149,42 @@
         <div class="view3d-wrapper hidden" id="view3d-wrapper">
           <div id="view3d-host" class="view3d-host" title="Drag to orbit · Scroll to zoom · Double-click to reset view"></div>
           <div class="view3d-toolbar">
-            <label><input type="checkbox" id="chk-3d-animate" /> Rotate</label>
-            <label><input type="checkbox" id="chk-3d-defl" /> FEA Deflection (500×)</label>
+            <div class="view3d-toolbar-row">
+              <label><input type="checkbox" id="chk-3d-animate" /> Rotate</label>
+              <label><input type="checkbox" id="chk-3d-defl" /> FEA Deflection (500×)</label>
+              <label><input type="checkbox" id="chk-3d-section" /> Section View</label>
+            </div>
+            <div class="view3d-section-bar hidden" id="view3d-section-bar">
+              <div class="sec-group">
+                <span class="sec-lbl">Anchor</span>
+                <select id="sel-3d-sec-anchor" class="sec-select" title="Anchor section plane to Assembly Center or a specific shaft's 3D centerline">
+                  <option value="center">Assembly Center</option>
+                </select>
+                <button type="button" id="btn-3d-sec-use-sel" class="btn btn-xs" title="Anchor section plane to currently selected shaft">Selected</button>
+              </div>
+              <div class="sec-group">
+                <span class="sec-lbl">Plane</span>
+                <div class="sec-plane-btns" role="group" aria-label="Section Plane">
+                  <button type="button" class="btn btn-xs active" data-sec-plane="xy">XY</button>
+                  <button type="button" class="btn btn-xs" data-sec-plane="xz">XZ</button>
+                  <button type="button" class="btn btn-xs" data-sec-plane="yz">YZ</button>
+                </div>
+              </div>
+              <div class="sec-group">
+                <span class="sec-lbl">Offset</span>
+                <input type="range" id="rng-3d-sec-offset" min="-250" max="250" step="1" value="0" />
+                <span id="val-3d-sec-offset" class="sec-val">0 mm</span>
+              </div>
+              <div class="sec-group">
+                <span class="sec-lbl">Angle</span>
+                <input type="range" id="rng-3d-sec-angle" min="-90" max="90" step="1" value="0" />
+                <span id="val-3d-sec-angle" class="sec-val">0°</span>
+              </div>
+              <div class="sec-group">
+                <button type="button" id="btn-3d-sec-flip" class="btn btn-xs" title="Flip kept side of section cut">Flip</button>
+                <button type="button" id="btn-3d-sec-reset" class="btn btn-xs" title="Reset offset and angle to 0">Reset</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

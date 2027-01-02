@@ -354,3 +354,94 @@ test('Two-sided clutch connects/disconnects free motors and loads and checks eng
   assert.equal(valWarn.valid, false, 'Mismatched clutch bounding-box overlap triggers warning');
   assert.ok(valWarn.warnings.some((w) => w.includes('bounding box overlap')), 'Warning mentions bounding box overlap');
 });
+
+test('Bogie walking-beam 9-gear train (1 input -> 3 idlers/side -> 2 outputs) detects idler Y_M=0.7, 2x input cycles, and helical hand consistency', () => {
+  // Central Input -> Front (I_F1 -> I_F2 -> I_F3 -> Out_F) & Rear (I_R1 -> I_R2 -> I_R3 -> Out_R)
+  const mkShaft = (id, name, y, ang) => createShaft({ id, name, x: 100, y, length: 120, angleDeg: ang });
+  const shafts = [
+    mkShaft('sIn', 'Center Input', 300, 0),
+    mkShaft('sF1', 'Front Idler 1', 240, 200),
+    mkShaft('sF2', 'Front Idler 2', 180, 200),
+    mkShaft('sF3', 'Front Idler 3', 120, 200),
+    mkShaft('sOutF', 'Front Output', 60, 200),
+    mkShaft('sR1', 'Rear Idler 1', 360, 340),
+    mkShaft('sR2', 'Rear Idler 2', 420, 340),
+    mkShaft('sR3', 'Rear Idler 3', 480, 340),
+    mkShaft('sOutR', 'Rear Output', 540, 340)
+  ];
+
+  const mkGear = (id, name, shaftId, teeth, hand, hubConnection = 'key') => createElement('cylindrical_gear', {
+    id, name, shaftId, z: 60, teeth, module: 6, pressureAngle: 20, helixAngle: 10,
+    toothType: 'helical', hand, faceWidth: 50, hubConnection, mountingMode: 'default'
+  });
+
+  // Alternating hands: Center RH -> I1 LH -> I2 RH -> I3 LH -> Out RH
+  const gears = [
+    mkGear('gIn', 'Center Pinion', 'sIn', 24, 'RH', 'spline'),
+    mkGear('gF1', 'Front Idler 1', 'sF1', 30, 'LH', 'free'),
+    mkGear('gF2', 'Front Idler 2', 'sF2', 30, 'RH', 'free'),
+    mkGear('gF3', 'Front Idler 3', 'sF3', 30, 'LH', 'free'),
+    mkGear('gOutF', 'Front Output Gear', 'sOutF', 36, 'RH', 'spline'),
+    mkGear('gR1', 'Rear Idler 1', 'sR1', 30, 'LH', 'free'),
+    mkGear('gR2', 'Rear Idler 2', 'sR2', 30, 'RH', 'free'),
+    mkGear('gR3', 'Rear Idler 3', 'sR3', 30, 'LH', 'free'),
+    mkGear('gOutR', 'Rear Output Gear', 'sOutR', 36, 'RH', 'spline')
+  ];
+
+  const motor = createElement('power_input', { id: 'in1', name: 'Bogie Input', shaftId: 'sIn', z: 15, powerKW: 120, speedRPM: 900, direction: 1 });
+  const outF = createElement('power_output', { id: 'oF', name: 'Front Wheel', shaftId: 'sOutF', z: 105, powerSplitPct: 50 });
+  const outR = createElement('power_output', { id: 'oR', name: 'Rear Wheel', shaftId: 'sOutR', z: 105, powerSplitPct: 50 });
+
+  const meshes = [
+    createMesh({ id: 'mF1', name: 'In / F1', gear1Id: 'gIn', gear2Id: 'gF1', efficiency: 0.99 }),
+    createMesh({ id: 'mF2', name: 'F1 / F2', gear1Id: 'gF1', gear2Id: 'gF2', efficiency: 0.99 }),
+    createMesh({ id: 'mF3', name: 'F2 / F3', gear1Id: 'gF2', gear2Id: 'gF3', efficiency: 0.99 }),
+    createMesh({ id: 'mF4', name: 'F3 / OutF', gear1Id: 'gF3', gear2Id: 'gOutF', efficiency: 0.99 }),
+    createMesh({ id: 'mR1', name: 'In / R1', gear1Id: 'gIn', gear2Id: 'gR1', efficiency: 0.99 }),
+    createMesh({ id: 'mR2', name: 'R1 / R2', gear1Id: 'gR1', gear2Id: 'gR2', efficiency: 0.99 }),
+    createMesh({ id: 'mR3', name: 'R2 / R3', gear1Id: 'gR2', gear2Id: 'gR3', efficiency: 0.99 }),
+    createMesh({ id: 'mR4', name: 'R3 / OutR', gear1Id: 'gR3', gear2Id: 'gOutR', efficiency: 0.99 })
+  ];
+
+  const proj = {
+    shafts,
+    elements: [...gears, motor, outF, outR],
+    meshes,
+    planetaryStages: [],
+    useLoadSpectrum: false,
+    applicationFactor: 1.0
+  };
+
+  // Valid alternating hands & matched modules -> 0 warnings
+  const valOk = validateProject(proj);
+  assert.equal(valOk.valid, true, `Expected valid bogie train, got: ${valOk.warnings.join('; ')}`);
+
+  const kin = solveKinematics(proj);
+  assert.equal(kin.meshes.length, 8, 'All 8 meshes solved');
+  // 4 meshes per side (even number of sign flips) => outputs rotate in SAME direction as input: 900 * (24/36) = +600 rpm
+  assertClose(kin.shaftsById.get('sOutF').speedRPM, 600, 1e-4, 'Front output = +600 rpm');
+  assertClose(kin.shaftsById.get('sOutR').speedRPM, 600, 1e-4, 'Rear output = +600 rpm');
+  assertClose(kin.outputs[0].powerKW, 60 * Math.pow(0.99, 4), 1e-3, '50% power through 4 meshes on front arm');
+  assertClose(kin.outputs[1].powerKW, 60 * Math.pow(0.99, 4), 1e-3, '50% power through 4 meshes on rear arm');
+
+  // Multi-mesh stats: Central pinion = 2 contacts/rev (not idler); all 6 idlers = isIdler & YM=0.7; outputs = 1 contact/rev
+  const inStats = kin.gearMeshStatsById.get('gIn');
+  assert.equal(inStats.isIdler, false);
+  assert.equal(inStats.contactsPerRev, 2, 'Central input pinion meshes with 2 idlers/rev');
+  assert.equal(inStats.YM, 1.0);
+
+  for (const idlId of ['gF1', 'gF2', 'gF3', 'gR1', 'gR2', 'gR3']) {
+    const st = kin.gearMeshStatsById.get(idlId);
+    assert.equal(st.isIdler, true, `${idlId} detected as idler`);
+    assert.equal(st.YM, 0.7, `${idlId} gets ISO 6336-3 reversed bending Y_M = 0.7`);
+    assert.equal(st.contactsPerRev, 1);
+  }
+  assert.equal(kin.gearMeshStatsById.get('gOutF').isIdler, false);
+  assert.equal(kin.gearMeshStatsById.get('gOutR').isIdler, false);
+
+  // Flipping one idler hand to match its neighbor must trigger a helical hand validation warning
+  gears[2].hand = 'LH'; // gF2 now matches gF1 (LH) and gF3 (LH)
+  const valBad = validateProject(proj);
+  assert.equal(valBad.valid, false);
+  assert.ok(valBad.warnings.some((w) => w.includes('opposite hands')), 'Warns on same-hand external helical mesh');
+});

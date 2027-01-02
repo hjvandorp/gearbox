@@ -190,6 +190,7 @@
         const isThrust = bearingClass === 'thrust_ball' || bearingClass === 'thrust_roller';
         const compInnerRace = !isThrust && Boolean($('comp-inner-race')?.checked);
         const compOuterRace = !isThrust && Boolean($('comp-outer-race')?.checked);
+        const fullComplement = Boolean($('full-complement')?.checked);
 
         return {
             bearingClass, subtype, arrangement,
@@ -197,7 +198,7 @@
             E, nu, bmOverride,
             fi, fe, ri, re, clearanceMm,
             rollerProfile, ns, customDropUm,
-            compInnerRace, compOuterRace
+            compInnerRace, compOuterRace, fullComplement
         };
     }
 
@@ -247,6 +248,7 @@
         U.writeInputMetric($('custom-drop-um'), pr.customDropUm || 10);
         if ($('comp-inner-race')) $('comp-inner-race').checked = Boolean(pr.compInnerRace);
         if ($('comp-outer-race')) $('comp-outer-race').checked = Boolean(pr.compOuterRace);
+        if ($('full-complement')) $('full-complement').checked = Boolean(pr.fullComplement);
 
         U.writeInputMetric($('quick-Fr'), pr.quickFr || 0);
         U.writeInputMetric($('quick-Fa'), pr.quickFa || 0);
@@ -290,6 +292,18 @@
         }
         if (elemClearance <= 0) {
             warnings.push(`Rolling element interference: clearance between adjacent elements is ${U.fmtWithUnit(elemClearance, 'length')} (Z·D exceeds pitch polygon).`);
+        } else if (!p.fullComplement) {
+            const minBridge = Math.max(0.8, 0.12 * elemD);
+            if (elemClearance < minBridge || fillRatio > 0.85) {
+                warnings.push(`Tight cage pocket clearance (${U.fmtWithUnit(elemClearance, 'length')}, fill ${(fillRatio * 100).toFixed(0)}%): reduce Z or element diameter, or select Full-Complement (uncaged).`);
+            }
+        } else {
+            if (p.bearingClass === 'radial_ball' && p.subtype === 'deep_groove') {
+                warnings.push('Standard Conrad deep-groove ball bearings require a cage (select Filling-Slot Ball or Roller for full-complement).');
+            }
+            if (totalElemClearance > elemD * 1.05) {
+                warnings.push(`Full-complement total circumferential gap (${U.fmtWithUnit(totalElemClearance, 'length')}) exceeds one element diameter (${U.fmtWithUnit(elemD, 'length')}) — increase Z to prevent roller skew/bunching.`);
+            }
         }
         if (!isThrust) {
             if (!p.compInnerRace) {
@@ -595,6 +609,76 @@
         }
     }
 
+    function autoSizeInternalGeometry() {
+        const U = root.Units;
+        const cls = $('bearing-class').value;
+        const sub = $('bearing-subtype').value;
+        const isBall = cls === 'radial_ball' || cls === 'thrust_ball';
+        const isThrust = cls === 'thrust_ball' || cls === 'thrust_roller';
+        const fullComp = Boolean($('full-complement')?.checked);
+        const rows = Math.max(1, Math.round(numVal('rows-i', 1)));
+
+        const d = Math.max(4, numVal('bore-d', 40));
+        const D = Math.max(d + 8, numVal('od-D', 80));
+        const B = Math.max(4, numVal('width-B', 18));
+        const H = (D - d) / 2;
+        const Dpw = Number((0.5 * (d + D)).toFixed(2));
+
+        let elemD;
+        if (isBall) {
+            elemD = isThrust ? Math.min(0.62 * B, 0.56 * H) : Math.min(0.72 * B, 0.58 * H);
+        } else if (sub === 'spherical') {
+            elemD = Math.min(0.42 * B, 0.46 * H);
+        } else if (sub === 'needle_machined' || sub === 'needle_drawn' || sub === 'needle') {
+            elemD = Math.max(2.0, Math.min(5.0, 0.40 * H));
+        } else {
+            // Cylindrical or Tapered roller
+            elemD = Math.min(0.76 * B, 0.52 * H);
+        }
+        elemD = Math.max(1.5, Math.round(elemD * 10) / 10);
+
+        let Lwe = 0.65 * B;
+        if (sub === 'tapered') Lwe = 0.70 * B;
+        else if (sub === 'spherical' || rows >= 2) Lwe = 0.38 * B;
+        else if (sub === 'needle_drawn' || sub === 'needle_machined') Lwe = 0.78 * B;
+        else if (isThrust) Lwe = Math.max(2.0, 0.62 * H);
+        Lwe = Math.max(Math.min(B * 0.85, Math.max(2.0, elemD * 0.75)), Math.round(Lwe * 10) / 10);
+
+        // Contact angle default by subtype
+        let alpha = 0;
+        if (isThrust) alpha = 90;
+        else if (cls === 'radial_ball' && sub === 'angular_contact') alpha = 40;
+        else if (cls === 'radial_roller' && sub === 'tapered') alpha = 14;
+        else if (cls === 'radial_roller' && sub === 'spherical') alpha = 11;
+
+        // Rolling element count Z (respecting exact chordal polygon & caged vs full-complement clearance)
+        const ratio = Math.min(0.92, elemD / Math.max(elemD * 1.1, Dpw));
+        const zMax = Math.max(3, Math.floor(Math.PI / Math.asin(ratio)));
+        let Z;
+        if (fullComp) {
+            const effSpan = Math.min(0.96, (elemD * 1.04) / Math.max(elemD * 1.08, Dpw));
+            Z = Math.max(3, Math.min(zMax - 1, Math.floor(Math.PI / Math.asin(effSpan))));
+        } else if (cls === 'radial_ball' && sub === 'deep_groove') {
+            // Conrad assembly limit (~60% fill)
+            Z = Math.max(5, Math.min(zMax - 2, Math.floor((0.60 * Math.PI * Dpw) / elemD)));
+        } else {
+            // Caged ACBB / CRB / TRB / SRB / Needle (~74% fill with real cage bridge)
+            const bridge = Math.max(1.2, 0.24 * elemD);
+            const effSpan = Math.min(0.95, (elemD + bridge) / Math.max(elemD + bridge + 0.5, Dpw));
+            Z = Math.max(5, Math.min(zMax - 2, Math.floor(Math.PI / Math.asin(effSpan))));
+        }
+
+        U.writeInputMetric($('Dpw'), Dpw);
+        if (isBall) U.writeInputMetric($('Dw'), elemD);
+        else {
+            U.writeInputMetric($('Dwe'), elemD);
+            U.writeInputMetric($('Lwe'), Lwe);
+        }
+        $('Z').value = String(Z);
+        if (!$('alpha-deg').disabled) $('alpha-deg').value = String(alpha);
+        calculateAll();
+    }
+
     function initEvents() {
         // Tab switching
         document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -649,6 +733,7 @@
             el.addEventListener('change', calculateAll);
         });
 
+        $('auto-size-geom-btn')?.addEventListener('click', autoSizeInternalGeometry);
         $('est-dpw-btn').addEventListener('click', () => {
             const d = numVal('bore-d', 40), D = numVal('od-D', 80);
             root.Units.writeInputMetric($('Dpw'), 0.5 * (d + D));
@@ -766,6 +851,7 @@
     root.BearingApp = {
         getState: () => appState,
         calculateAll,
-        loadPreset
+        loadPreset,
+        autoSizeInternalGeometry
     };
 })(typeof window !== 'undefined' ? window : globalThis);

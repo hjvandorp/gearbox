@@ -144,8 +144,14 @@
                                 <input type="checkbox" id="comp-outer-race" data-persist>
                                 Component as Outer Race <span style="color:var(--text-muted);">(no outer ring)</span>
                             </label>
+                            <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;font-weight:500;" title="Uncaged full-complement bearing: packs maximum rolling elements (~94% fill) with higher load capacity and lower limiting speed">
+                                <input type="checkbox" id="full-complement" data-persist>
+                                Full-Complement <span style="color:var(--text-muted);">(uncaged)</span>
+                            </label>
                         </div>
                         <div style="margin-top:0.55rem;display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+                            <button type="button" id="auto-size-geom-btn" class="action-btn small-btn"
+                                title="Auto-estimate pitch diameter Dpw, rolling element size Dw/Dwe, roller length Lwe, count Z, and contact angle from d, D, B, subtype, and caged/full-complement mode">Auto-Size Internal Geometry</button>
                             <button type="button" id="est-dpw-btn" class="action-btn small-btn"
                                 title="Set pitch diameter Dpw = 0.5 × (d + D)">Set D<sub>pw</sub> = 0.5(d + D)</button>
                             <span id="geom-derived-summary" style="font-size:0.8rem;color:var(--text-muted);"></span>

@@ -25,6 +25,7 @@ import {
   renderCouplingPart2SVG
 } from './symbols-iso3952.js';
 import { findNearestShaftDrop, getElementWorldPos, snapGrid } from './snapping.js';
+import { getBevelGearGeometry, getElement2DBox, enforcePlanetaryCoaxialAlignment } from './layout.js';
 import { renderFEAOverlaySVG } from './overlays.js';
 
 function escapeXml(str) {
@@ -47,25 +48,462 @@ export class GearboxSketcher2D {
     this.diagramOverlay = 'none';
     this.globalLabelScale = 1.0;
     this.placeModeType = null;
+    this.placeStructure = null; // { kind: 'shaft' | 'bevel_shaft' | 'planetary' | 'group', label, parsedGroup? }
 
     this._panState = null;
     this._dragState = null;
     this._dropPreview = null;
+    this._structurePreview = null;
+    this._hoverPick = null;
+    this._pickMenuEl = null;
     this._lastClick = null;
 
+    this._createPickMenu();
     this._bindEvents();
     this.render();
   }
 
+  _createPickMenu() {
+    const menu = document.createElement('div');
+    menu.className = 'sketcher-pick-menu hidden';
+    menu.addEventListener('pointerdown', (e) => e.stopPropagation());
+    menu.addEventListener('contextmenu', (e) => e.preventDefault());
+    this.wrapper.appendChild(menu);
+    this._pickMenuEl = menu;
+  }
+
+  closePickMenu() {
+    if (this._pickMenuEl) this._pickMenuEl.classList.add('hidden');
+    if (this._hoverPick) {
+      this._hoverPick = null;
+      this._updateDropPreviewOverlay();
+    }
+  }
+
+  isPickMenuOpen() {
+    return Boolean(this._pickMenuEl && !this._pickMenuEl.classList.contains('hidden'));
+  }
+
+  /**
+   * Return all selectable components (elements, shafts, meshes, planetary stages, groups)
+   * under or near world point (wx, wy), sorted from smallest/most-specific (buried bearings/gears)
+   * to broadest (shafts, meshes, stages, groups).
+   */
+  getItemsAtWorldPoint(wx, wy, pad = 14) {
+    const proj = this.store.project;
+    const shaftsById = new Map((proj.shafts || []).map((s) => [s.id, s]));
+    const elementsById = new Map((proj.elements || []).map((e) => [e.id, e]));
+    const legendByKey = new Map((this.lastLegendEntries || []).map((it) => [`${it.kind}:${it.id}`, it]));
+
+    const distToSeg = (px, py, x1, y1, x2, y2) => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const l2 = dx * dx + dy * dy;
+      if (l2 < 1e-9) return Math.hypot(px - x1, py - y1);
+      const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / l2));
+      return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    };
+
+    const hits = [];
+
+    // 1. Elements (including internal ring gears)
+    for (const el of proj.elements || []) {
+      const shaft = shaftsById.get(el.shaftId);
+      if (!shaft) continue;
+      let box = getElement2DBox(el, shaftsById, proj);
+      if (!box) {
+        // Internal ring gear fallback box
+        const pos = getElementWorldPos(el, shaftsById);
+        const r = Math.max(12, getPitchDiameter(el) / 2);
+        const hw = Math.max(6, (Number(el.faceWidth) || 36) / 2);
+        const rad = (getShaftAngle2D(shaft) * Math.PI) / 180;
+        const wxHalf = hw * Math.abs(Math.cos(rad)) + r * Math.abs(Math.sin(rad));
+        const wyHalf = hw * Math.abs(Math.sin(rad)) + r * Math.abs(Math.cos(rad));
+        box = { x1: pos.x - wxHalf, x2: pos.x + wxHalf, y1: pos.y - wyHalf, y2: pos.y + wyHalf, cx: pos.x, cy: pos.y };
+      }
+      if (wx >= box.x1 - pad && wx <= box.x2 + pad && wy >= box.y1 - pad && wy <= box.y2 + pad) {
+        const area = Math.max(1, (box.x2 - box.x1) * (box.y2 - box.y1));
+        const dist = Math.hypot(wx - box.cx, wy - box.cy);
+        const leg = legendByKey.get(`element:${el.id}`);
+        hits.push({
+          kind: 'element',
+          id: el.id,
+          code: leg?.code || 'E',
+          badgeCls: leg?.badgeCls || '',
+          name: el.name,
+          meta: leg?.meta || `z=${el.z} mm`,
+          tier: 1,
+          sortKey: area + dist * 20
+        });
+      }
+    }
+
+    // 2. Shafts
+    for (const s of proj.shafts || []) {
+      const len = getShaftTotalLength(s);
+      const rad = (getShaftAngle2D(s) * Math.PI) / 180;
+      const ex = s.x + len * Math.cos(rad);
+      const ey = s.y + len * Math.sin(rad);
+      const maxR = Math.max(14, ...((s.segments || []).map((seg) => (Number(seg.od) || 40) / 2)));
+      const d = distToSeg(wx, wy, s.x, s.y, ex, ey);
+      if (d <= maxR + pad) {
+        const leg = legendByKey.get(`shaft:${s.id}`);
+        hits.push({
+          kind: 'shaft',
+          id: s.id,
+          code: leg?.code || 'S',
+          badgeCls: 'b-shaft',
+          name: s.name,
+          meta: leg?.meta || `L=${len} mm`,
+          tier: 2,
+          sortKey: d
+        });
+      }
+    }
+
+    // 3. Meshes
+    for (const m of proj.meshes || []) {
+      const g1 = elementsById.get(m.gear1Id);
+      const g2 = elementsById.get(m.gear2Id);
+      if (!g1 || !g2) continue;
+      const p1 = getElementWorldPos(g1, shaftsById);
+      const p2 = getElementWorldPos(g2, shaftsById);
+      const d = distToSeg(wx, wy, p1.x, p1.y, p2.x, p2.y);
+      if (d <= 18 + pad) {
+        const leg = legendByKey.get(`mesh:${m.id}`);
+        hits.push({
+          kind: 'mesh',
+          id: m.id,
+          code: leg?.code || 'M',
+          badgeCls: 'b-mesh',
+          name: m.name,
+          meta: leg?.meta || m.meshType,
+          tier: 3,
+          sortKey: d
+        });
+      }
+    }
+
+    // 4. Planetary stages
+    for (const st of proj.planetaryStages || []) {
+      const pinShaft = shaftsById.get(st.planetPinShaftId);
+      const carShaft = shaftsById.get(st.carrierShaftId);
+      const sunEl = elementsById.get(st.sunElementId);
+      const planEl = elementsById.get(st.planetElementId);
+      const ringEl = elementsById.get(st.ringElementId);
+      let dMin = Infinity;
+      if (pinShaft && carShaft) {
+        const pinEndX = pinShaft.x + getShaftTotalLength(pinShaft);
+        dMin = Math.min(
+          dMin,
+          distToSeg(wx, wy, pinEndX, pinShaft.y, carShaft.x + 12, pinShaft.y),
+          distToSeg(wx, wy, carShaft.x + 12, pinShaft.y, carShaft.x + 12, carShaft.y)
+        );
+      }
+      for (const el of [sunEl, planEl, ringEl]) {
+        if (!el) continue;
+        const p = getElementWorldPos(el, shaftsById);
+        dMin = Math.min(dMin, Math.hypot(wx - p.x, wy - p.y));
+      }
+      if (dMin <= 45 + pad) {
+        const leg = legendByKey.get(`planetary:${st.id}`);
+        hits.push({
+          kind: 'planetary',
+          id: st.id,
+          code: leg?.code || 'P',
+          badgeCls: 'b-plan',
+          name: st.name,
+          meta: leg?.meta || `×${st.numPlanets}`,
+          tier: 3,
+          sortKey: dMin + 10
+        });
+      }
+    }
+
+    // 5. Groups
+    for (const grp of proj.groups || []) {
+      const gShafts = (grp.shaftIds || []).map((sid) => shaftsById.get(sid)).filter(Boolean);
+      if (gShafts.length === 0) continue;
+      let gx1 = Infinity, gy1 = Infinity, gx2 = -Infinity, gy2 = -Infinity;
+      for (const s of gShafts) {
+        const len = getShaftTotalLength(s);
+        const rad = (getShaftAngle2D(s) * Math.PI) / 180;
+        const ex = s.x + len * Math.cos(rad);
+        const ey = s.y + len * Math.sin(rad);
+        gx1 = Math.min(gx1, s.x - 42, ex - 42);
+        gx2 = Math.max(gx2, s.x + 42, ex + 42);
+        gy1 = Math.min(gy1, s.y - 48, ey - 48);
+        gy2 = Math.max(gy2, s.y + 48, ey + 48);
+      }
+      if (wx >= gx1 && wx <= gx2 && wy >= gy1 && wy <= gy2) {
+        hits.push({
+          kind: 'group',
+          id: grp.id,
+          code: 'GRP',
+          badgeCls: 'b-shaft',
+          name: grp.name,
+          meta: grp.locked ? 'Locked Group' : 'Group',
+          tier: 4,
+          sortKey: 0
+        });
+      }
+    }
+
+    hits.sort((a, b) => (a.tier - b.tier) || (a.sortKey - b.sortKey));
+    return hits;
+  }
+
+  _openPickMenu(clientX, clientY) {
+    if (!this._pickMenuEl) return;
+    const w = this.screenToWorld(clientX, clientY);
+    const items = this.getItemsAtWorldPoint(w.x, w.y, 14);
+    if (items.length === 0) {
+      this.closePickMenu();
+      return;
+    }
+
+    this._pickMenuEl.innerHTML = `
+      <div class="pick-menu-head">
+        <span>Select at Cursor</span>
+        <span>${items.length}</span>
+      </div>
+      <div class="pick-menu-list">
+        ${items.map((it) => {
+          const isSel = this.store.isSelected(it.kind, it.id);
+          return `
+            <div class="pick-menu-row ${isSel ? 'is-selected' : ''}" data-pick-kind="${it.kind}" data-pick-id="${it.id}">
+              <span class="legend-bubble ${it.badgeCls}">${escapeXml(it.code)}</span>
+              <div style="min-width:0;flex:1;">
+                <div class="legend-desc">${escapeXml(it.name)}</div>
+                <div class="legend-meta">${escapeXml(it.meta)}</div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    this._pickMenuEl.classList.remove('hidden');
+
+    // Position menu inside wrapper, clamped to viewport edges
+    const wRect = this.wrapper.getBoundingClientRect();
+    let left = clientX - wRect.left + 6;
+    let top = clientY - wRect.top + 6;
+    const mW = this._pickMenuEl.offsetWidth || 240;
+    const mH = this._pickMenuEl.offsetHeight || 180;
+    if (left + mW > wRect.width - 8) left = Math.max(8, wRect.width - mW - 8);
+    if (top + mH > wRect.height - 8) top = Math.max(8, wRect.height - mH - 8);
+    this._pickMenuEl.style.left = `${Math.round(left)}px`;
+    this._pickMenuEl.style.top = `${Math.round(top)}px`;
+
+    this._pickMenuEl.querySelectorAll('.pick-menu-row').forEach((row) => {
+      const selObj = { kind: row.dataset.pickKind, id: row.dataset.pickId };
+      row.addEventListener('mouseenter', () => {
+        this._hoverPick = selObj;
+        this._updateDropPreviewOverlay();
+      });
+      row.addEventListener('mouseleave', () => {
+        if (this._hoverPick?.kind === selObj.kind && this._hoverPick?.id === selObj.id) {
+          this._hoverPick = null;
+          this._updateDropPreviewOverlay();
+        }
+      });
+      row.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (ev.ctrlKey || ev.metaKey) {
+          this.store.toggleSelection(selObj);
+          row.classList.toggle('is-selected', this.store.isSelected(selObj.kind, selObj.id));
+        } else {
+          this.store.setSelection(selObj);
+          this.closePickMenu();
+        }
+      });
+      row.addEventListener('dblclick', (ev) => {
+        ev.stopPropagation();
+        this.closePickMenu();
+        if (this.callbacks.onOpenDetailed) {
+          const proj = this.store.project;
+          const item = selObj.kind === 'shaft' ? proj.shafts.find((s) => s.id === selObj.id)
+            : selObj.kind === 'mesh' ? proj.meshes.find((m) => m.id === selObj.id)
+            : selObj.kind === 'planetary' ? proj.planetaryStages.find((p) => p.id === selObj.id)
+            : proj.elements.find((e) => e.id === selObj.id);
+          if (item) this._openDetailedOrMeshPicker(selObj.kind, item, ev.clientX, ev.clientY);
+        }
+      });
+    });
+  }
+
+  _openDetailedOrMeshPicker(kind, item, clientX, clientY) {
+    if (!this.callbacks.onOpenDetailed || !item) return;
+    if (kind === 'element' && (item.type === 'cylindrical_gear' || item.type === 'bevel_gear')) {
+      const proj = this.store.project;
+      const gearMeshes = (proj.meshes || []).filter((m) => m.gear1Id === item.id || m.gear2Id === item.id);
+      if (gearMeshes.length > 1) {
+        this._openMeshPickerMenu(item, gearMeshes, clientX, clientY);
+        return;
+      }
+    }
+    this.callbacks.onOpenDetailed({ kind, item });
+  }
+
+  _openMeshPickerMenu(gear, gearMeshes, clientX, clientY) {
+    if (!this._pickMenuEl) return;
+    const proj = this.store.project;
+    const elementsById = new Map((proj.elements || []).map((e) => [e.id, e]));
+    const meshCodeById = new Map((proj.meshes || []).map((m, idx) => [m.id, `M${idx + 1}`]));
+
+    const rowsHtml = gearMeshes.map((m) => {
+      const code = meshCodeById.get(m.id) || 'M';
+      const partnerId = m.gear1Id === gear.id ? m.gear2Id : m.gear1Id;
+      const partner = elementsById.get(partnerId);
+      const pairStr = partner ? `${gear.teeth}T / ${partner.teeth}T` : '';
+      const label = partner ? `${m.name} (${partner.name})` : m.name;
+      return `
+        <button type="button" class="pick-menu-row" data-mesh-pick-id="${m.id}">
+          <span class="pick-menu-code">${code}</span>
+          <span class="pick-menu-main">
+            <span class="pick-menu-name">${label}</span>
+            <span class="pick-menu-sub">${pairStr ? `${pairStr} · ` : ''}Open Calculator ↗</span>
+          </span>
+        </button>
+      `;
+    }).join('');
+
+    this._pickMenuEl.innerHTML = `
+      <div class="pick-menu-head">
+        <span>Open Mesh for ${gear.name}</span>
+        <span>${gearMeshes.length}</span>
+      </div>
+      <div class="pick-menu-list">${rowsHtml}</div>
+    `;
+    this._pickMenuEl.classList.remove('hidden');
+
+    const wRect = this.wrapper.getBoundingClientRect();
+    let left = clientX - wRect.left + 6;
+    let top = clientY - wRect.top + 6;
+    const mW = this._pickMenuEl.offsetWidth || 260;
+    const mH = this._pickMenuEl.offsetHeight || 120;
+    if (left + mW > wRect.width - 8) left = Math.max(8, wRect.width - mW - 8);
+    if (top + mH > wRect.height - 8) top = Math.max(8, wRect.height - mH - 8);
+    this._pickMenuEl.style.left = `${Math.round(left)}px`;
+    this._pickMenuEl.style.top = `${Math.round(top)}px`;
+
+    this._pickMenuEl.querySelectorAll('[data-mesh-pick-id]').forEach((row) => {
+      const mId = row.dataset.meshPickId;
+      const selObj = { kind: 'mesh', id: mId };
+      row.addEventListener('mouseenter', () => {
+        this._hoverPick = selObj;
+        this._updateDropPreviewOverlay();
+      });
+      row.addEventListener('mouseleave', () => {
+        if (this._hoverPick?.kind === 'mesh' && this._hoverPick?.id === mId) {
+          this._hoverPick = null;
+          this._updateDropPreviewOverlay();
+        }
+      });
+      row.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.closePickMenu();
+        const mesh = (this.store.project.meshes || []).find((x) => x.id === mId);
+        if (mesh && this.callbacks.onOpenDetailed) {
+          this.callbacks.onOpenDetailed({ kind: 'mesh', item: mesh });
+        }
+      });
+    });
+  }
+
+  _renderHoverPickOverlay() {
+    if (!this._hoverPick) return '';
+    const { kind, id } = this._hoverPick;
+    const proj = this.store.project;
+    const shaftsById = new Map((proj.shafts || []).map((s) => [s.id, s]));
+    const elementsById = new Map((proj.elements || []).map((e) => [e.id, e]));
+
+    if (kind === 'element') {
+      const el = elementsById.get(id);
+      if (!el) return '';
+      const shaft = shaftsById.get(el.shaftId);
+      if (!shaft) return '';
+      let box = getElement2DBox(el, shaftsById, proj);
+      if (!box) {
+        const pos = getElementWorldPos(el, shaftsById);
+        const r = Math.max(12, getPitchDiameter(el) / 2);
+        const hw = Math.max(6, (Number(el.faceWidth) || 36) / 2);
+        box = { x1: pos.x - hw, x2: pos.x + hw, y1: pos.y - r, y2: pos.y + r };
+      }
+      const pad = 6;
+      return `<rect x="${box.x1 - pad}" y="${box.y1 - pad}" width="${(box.x2 - box.x1) + pad * 2}" height="${(box.y2 - box.y1) + pad * 2}" rx="6"
+        fill="rgba(255,128,13,0.16)" stroke="#ff800d" stroke-width="2.4" stroke-dasharray="6,3" pointer-events="none"/>`;
+    }
+
+    if (kind === 'shaft') {
+      const s = shaftsById.get(id);
+      if (!s) return '';
+      const len = getShaftTotalLength(s);
+      const rot = getShaftAngle2D(s);
+      const maxR = Math.max(16, ...((s.segments || []).map((seg) => (Number(seg.od) || 40) / 2)));
+      return `<g transform="translate(${s.x}, ${s.y}) rotate(${rot})" pointer-events="none">
+        <rect x="-6" y="${-maxR - 6}" width="${len + 12}" height="${(maxR + 6) * 2}" rx="6"
+              fill="rgba(255,128,13,0.12)" stroke="#ff800d" stroke-width="2.2" stroke-dasharray="7,4"/>
+      </g>`;
+    }
+
+    if (kind === 'mesh') {
+      const m = (proj.meshes || []).find((x) => x.id === id);
+      const g1 = m ? elementsById.get(m.gear1Id) : null;
+      const g2 = m ? elementsById.get(m.gear2Id) : null;
+      if (!g1 || !g2) return '';
+      const p1 = getElementWorldPos(g1, shaftsById);
+      const p2 = getElementWorldPos(g2, shaftsById);
+      return `<line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}"
+        stroke="#ff800d" stroke-width="3.2" stroke-dasharray="7,4" pointer-events="none"/>`;
+    }
+
+    if (kind === 'planetary') {
+      const st = (proj.planetaryStages || []).find((x) => x.id === id);
+      if (!st) return '';
+      const pinShaft = shaftsById.get(st.planetPinShaftId);
+      const carShaft = shaftsById.get(st.carrierShaftId);
+      if (!pinShaft || !carShaft) return '';
+      const pinEndX = pinShaft.x + getShaftTotalLength(pinShaft);
+      return `<path d="M ${pinEndX} ${pinShaft.y} L ${carShaft.x + 12} ${pinShaft.y} L ${carShaft.x + 12} ${carShaft.y}"
+        fill="none" stroke="#ff800d" stroke-width="4" stroke-linejoin="round" pointer-events="none"/>`;
+    }
+
+    return '';
+  }
+
   setPlaceMode(paletteType) {
     this.placeModeType = this.placeModeType === paletteType ? null : paletteType;
-    this.wrapper.classList.toggle('is-placing', Boolean(this.placeModeType));
+    if (this.placeModeType) {
+      this.placeStructure = null;
+      this._structurePreview = null;
+      if (this.callbacks.onPlaceStructureChange) this.callbacks.onPlaceStructureChange(null);
+    }
+    this.wrapper.classList.toggle('is-placing', Boolean(this.placeModeType || this.placeStructure));
     if (!this.placeModeType) {
       this._dropPreview = null;
       this._updateDropPreviewOverlay();
     }
     if (this.callbacks.onPlaceModeChange) {
       this.callbacks.onPlaceModeChange(this.placeModeType);
+    }
+  }
+
+  setPlaceStructure(spec) {
+    const sameKind = spec && this.placeStructure && spec.kind === this.placeStructure.kind && spec.kind !== 'group';
+    this.placeStructure = sameKind ? null : (spec || null);
+    if (this.placeStructure) {
+      this.placeModeType = null;
+      this._dropPreview = null;
+      if (this.callbacks.onPlaceModeChange) this.callbacks.onPlaceModeChange(null);
+    } else {
+      this._structurePreview = null;
+    }
+    this.wrapper.classList.toggle('is-placing', Boolean(this.placeModeType || this.placeStructure));
+    this._updateDropPreviewOverlay();
+    if (this.callbacks.onPlaceStructureChange) {
+      this.callbacks.onPlaceStructureChange(this.placeStructure);
     }
   }
 
@@ -95,16 +533,17 @@ export class GearboxSketcher2D {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const s of shafts) {
       const len = getShaftTotalLength(s);
+      const maxHalf = Math.max(115, ...((s.segments || []).map((seg) => (Number(seg.od) || 40) / 2 + 45)));
       if (s.orientation === 'vertical') {
-        minX = Math.min(minX, s.x - 105);
-        maxX = Math.max(maxX, s.x + 120);
+        minX = Math.min(minX, s.x - maxHalf);
+        maxX = Math.max(maxX, s.x + maxHalf);
         minY = Math.min(minY, s.y - 65);
         maxY = Math.max(maxY, s.y + len + 80);
       } else {
         minX = Math.min(minX, s.x - 85);
         maxX = Math.max(maxX, s.x + len + 95);
-        minY = Math.min(minY, s.y - 115);
-        maxY = Math.max(maxY, s.y + 115);
+        minY = Math.min(minY, s.y - maxHalf);
+        maxY = Math.max(maxY, s.y + maxHalf);
       }
     }
 
@@ -168,6 +607,82 @@ export class GearboxSketcher2D {
       return;
     }
 
+    if (this._structurePreview && this.placeStructure) {
+      const sp = this._structurePreview;
+      const spec = this.placeStructure;
+      let ghost = '';
+      if (spec.kind === 'shaft') {
+        ghost = `
+          <rect x="${sp.x - 130}" y="${sp.y - 22}" width="260" height="44" rx="2"
+                fill="rgba(255,128,13,0.12)" stroke="#ff800d" stroke-width="1.8" stroke-dasharray="5,3"/>
+          <line x1="${sp.x - 144}" y1="${sp.y}" x2="${sp.x + 144}" y2="${sp.y}" stroke="#ff800d" stroke-width="1.2" stroke-dasharray="8,3,2,3"/>
+        `;
+      } else if (spec.kind === 'planetary') {
+        // Sun (left), Carrier (right), Ring (concentric), Planet pin (above)
+        const sx = sp.x - 190;
+        const sy = sp.y;
+        ghost = `
+          <rect x="${sx - 12}" y="${sy - 155}" width="405" height="310" rx="8"
+                fill="rgba(255,128,13,0.08)" stroke="#ff800d" stroke-width="1.6" stroke-dasharray="6,3"/>
+          <rect x="${sx}" y="${sy - 20}" width="180" height="40" fill="rgba(255,128,13,0.16)" stroke="#ff800d" stroke-width="1.5"/>
+          <rect x="${sx + 200}" y="${sy - 22}" width="180" height="44" fill="rgba(255,128,13,0.16)" stroke="#ff800d" stroke-width="1.5"/>
+          <rect x="${sx + 105}" y="${sy - 108}" width="95" height="32" fill="rgba(255,128,13,0.16)" stroke="#ff800d" stroke-width="1.5"/>
+          <rect x="${sx + 128}" y="${sy - 146}" width="44" height="292" fill="none" stroke="#ff800d" stroke-width="1.5" stroke-dasharray="4,3"/>
+        `;
+      } else if (spec.kind === 'group' && spec.parsedGroup) {
+        const gShafts = spec.parsedGroup.shafts || [];
+        let gx1 = 0, gy1 = 0, gx2 = 220, gy2 = 80;
+        if (gShafts.length > 0) {
+          gx1 = Infinity; gy1 = Infinity; gx2 = -Infinity; gy2 = -Infinity;
+          for (const s of gShafts) {
+            const len = getShaftTotalLength(s);
+            const rad = (getShaftAngle2D(s) * Math.PI) / 180;
+            const ex = (Number(s.x) || 0) + len * Math.cos(rad);
+            const ey = (Number(s.y) || 0) + len * Math.sin(rad);
+            gx1 = Math.min(gx1, (Number(s.x) || 0) - 30, ex - 30);
+            gx2 = Math.max(gx2, (Number(s.x) || 0) + 30, ex + 30);
+            gy1 = Math.min(gy1, (Number(s.y) || 0) - 36, ey - 36);
+            gy2 = Math.max(gy2, (Number(s.y) || 0) + 36, ey + 36);
+          }
+        }
+        const cx = (gx1 + gx2) / 2;
+        const cy = (gy1 + gy2) / 2;
+        const ox = sp.x - cx;
+        const oy = sp.y - cy;
+        const shaftGhosts = gShafts.map((s) => {
+          const len = getShaftTotalLength(s);
+          const rot = getShaftAngle2D(s);
+          return `<g transform="translate(${(Number(s.x) || 0) + ox}, ${(Number(s.y) || 0) + oy}) rotate(${rot})">
+            <rect x="0" y="-16" width="${len}" height="32" fill="rgba(255,128,13,0.16)" stroke="#ff800d" stroke-width="1.4"/>
+          </g>`;
+        }).join('');
+        ghost = `
+          <rect x="${gx1 + ox}" y="${gy1 + oy}" width="${Math.max(40, gx2 - gx1)}" height="${Math.max(40, gy2 - gy1)}" rx="8"
+                fill="rgba(255,128,13,0.08)" stroke="#ff800d" stroke-width="1.8" stroke-dasharray="6,3"/>
+          ${shaftGhosts}
+        `;
+      }
+
+      const tagText = `Place ${spec.label || spec.kind} @ (${Math.round(sp.x)}, ${Math.round(sp.y)})`;
+      const tagW = Math.max(130, tagText.length * 5.8 + 16);
+      layer.innerHTML = `
+        <g pointer-events="none">
+          ${ghost}
+          <circle cx="${sp.x}" cy="${sp.y}" r="4.5" fill="#ff800d"/>
+          <rect x="${sp.x + 12}" y="${sp.y - 26}" width="${tagW}" height="20" rx="3" fill="#1b1f26" opacity="0.92"/>
+          <text x="${sp.x + 12 + tagW / 2}" y="${sp.y - 13}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#ff800d">
+            ${escapeXml(tagText)}
+          </text>
+        </g>
+      `;
+      return;
+    }
+
+    if (this._hoverPick) {
+      layer.innerHTML = this._renderHoverPickOverlay();
+      return;
+    }
+
     if (!this._dropPreview) {
       layer.innerHTML = '';
       return;
@@ -188,21 +703,46 @@ export class GearboxSketcher2D {
   }
 
   _bindEvents() {
+    // Right-click: CAD "Select at Cursor" popup for buried / overlapping components
+    this.svg.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (this.placeModeType || this.placeStructure) {
+        this.setPlaceMode(null);
+        this.setPlaceStructure(null);
+        return;
+      }
+      this._openPickMenu(e.clientX, e.clientY);
+    });
+
     // Wheel zoom
     this.svg.addEventListener('wheel', (e) => {
       e.preventDefault();
+      this.closePickMenu();
       const factor = e.deltaY > 0 ? 1.12 : 0.89;
       this.zoomBy(factor, e.clientX, e.clientY);
     }, { passive: false });
 
     // Pointer down: place mode, double-click detection (immune to SVG re-renders!), drag label/element/shaft, or pan
     this.svg.addEventListener('pointerdown', (e) => {
-      // Click-to-Place mode
+      if (e.button !== 2) this.closePickMenu();
+      // Click-to-Place Structure mode (shaft, bevel shaft, planetary stage, or group)
+      if (this.placeStructure && e.button === 0) {
+        const w = this.screenToWorld(e.clientX, e.clientY);
+        const px = snapGrid(w.x, 5);
+        const py = snapGrid(w.y, 5);
+        if (this.callbacks.onPlaceStructure) {
+          this.callbacks.onPlaceStructure(this.placeStructure, px, py);
+          if (!e.shiftKey) this.setPlaceStructure(null);
+        }
+        return;
+      }
+
+      // Click-to-Place Element mode
       if (this.placeModeType && e.button === 0) {
         const w = this.screenToWorld(e.clientX, e.clientY);
         const hit = findNearestShaftDrop(this.store.project.shafts, w.x, w.y, 90);
         if (hit && this.callbacks.onDropElement) {
-          this.callbacks.onDropElement(this.placeModeType, hit.shaft.id, hit.z);
+          this.callbacks.onDropElement(this.placeModeType, hit.shaft.id, hit.z, hit);
           if (!e.shiftKey) this.setPlaceMode(null);
         }
         return;
@@ -305,7 +845,7 @@ export class GearboxSketcher2D {
             : hitKind === 'mesh' ? proj.meshes.find((m) => m.id === hitId)
             : hitKind === 'planetary' ? proj.planetaryStages.find((p) => p.id === hitId)
             : proj.elements.find((x) => x.id === hitId);
-          if (item) this.callbacks.onOpenDetailed({ kind: hitKind, item });
+          if (item) this._openDetailedOrMeshPicker(hitKind, item, e.clientX, e.clientY);
         }
         return;
       }
@@ -422,6 +962,14 @@ export class GearboxSketcher2D {
         return;
       }
 
+      // Live ghost preview when in Click-to-Place Structure mode
+      if (this.placeStructure) {
+        const w = this.screenToWorld(e.clientX, e.clientY);
+        this._structurePreview = { x: snapGrid(w.x, 5), y: snapGrid(w.y, 5) };
+        this._updateDropPreviewOverlay();
+        return;
+      }
+
       // Live snap preview when in Click-to-Place mode
       if (this.placeModeType) {
         const w = this.screenToWorld(e.clientX, e.clientY);
@@ -491,7 +1039,7 @@ export class GearboxSketcher2D {
             else if (this._dragState.targetKind === 'mesh') target = proj.meshes.find((m) => m.id === this._dragState.id);
             else if (this._dragState.targetKind === 'planetary') target = proj.planetaryStages.find((p) => p.id === this._dragState.id);
             if (target) target.labelOffset = { dx: newDx, dy: newDy };
-          }, { recordHistory: false });
+          }, { recordHistory: false, skipAutoAlign: true });
         } else if ((this._dragState.kind === 'group' || this._dragState.kind === 'locked_group') && this._dragState.items) {
           const snapDx = snapGrid(dx, 5);
           const snapDy = snapGrid(dy, 5);
@@ -504,6 +1052,9 @@ export class GearboxSketcher2D {
                 s.x = sRef.origX + snapDx;
                 s.y = sRef.origY + snapDy;
               }
+            }
+            if (hasShafts) {
+              enforcePlanetaryCoaxialAlignment(proj, items.shafts.map((s) => s.id));
             }
             for (const eRef of items.elements) {
               const target = proj.elements.find((x) => x.id === eRef.id);
@@ -527,7 +1078,7 @@ export class GearboxSketcher2D {
               const maxZ = allowOffShaft ? totalLen + 160 : totalLen - 8;
               target.z = Math.max(minZ, Math.min(maxZ, snapGrid(eRef.origZ + delta, 5)));
             }
-          }, { recordHistory: false });
+          }, { recordHistory: false, skipAutoAlign: true, manualShaftMove: hasShafts });
         } else if (this._dragState.kind === 'element') {
           const shaft = this.store.project.shafts.find((s) => s.id === this._dragState.shaftId);
           if (!shaft) return;
@@ -551,8 +1102,9 @@ export class GearboxSketcher2D {
             if (target) {
               target.x = nx;
               target.y = ny;
+              enforcePlanetaryCoaxialAlignment(proj, [target.id]);
             }
-          }, { recordHistory: false });
+          }, { recordHistory: false, skipAutoAlign: true, manualShaftMove: true });
         }
       }
     });
@@ -571,7 +1123,7 @@ export class GearboxSketcher2D {
           // Ctrl + Click without drag -> toggle item in multiSelection
           this.store.toggleSelection({ kind: this._dragState.hitKind, id: this._dragState.id });
         } else if (this._dragState.moved) {
-          this.store.commit(() => {}, { recordHistory: true });
+          this.store.commit(() => {}, { recordHistory: true, skipAutoAlign: true });
         }
       }
       this._panState = null;
@@ -613,7 +1165,7 @@ export class GearboxSketcher2D {
       this._updateDropPreviewOverlay();
 
       if (paletteType && hit && this.callbacks.onDropElement) {
-        this.callbacks.onDropElement(paletteType, hit.shaft.id, hit.z);
+        this.callbacks.onDropElement(paletteType, hit.shaft.id, hit.z, hit);
       }
     });
   }
@@ -652,7 +1204,10 @@ export class GearboxSketcher2D {
       }
     } else if (el.type === 'power_input') {
       const unitSys = this.store.project.meta?.unitSystem || 'metric';
-      text = `${formatQty(el.powerKW, 'power', unitSys)} · ${el.speedRPM} rpm`;
+      const inRes = (this.store.kinematics.inputs || []).find((i) => i.elementId === el.id);
+      const dispPower = inRes ? inRes.powerKW : el.powerKW;
+      const dispRPM = inRes ? Math.round(inRes.speedRPM) : el.speedRPM;
+      text = `${formatQty(dispPower, 'power', unitSys)} · ${dispRPM} rpm`;
       defaultDx = isVert ? 64 : -18;
       defaultDy = isVert ? -4 : -26;
     } else if (el.type === 'power_output') {
@@ -761,28 +1316,61 @@ export class GearboxSketcher2D {
       ? `<rect x="${this.viewBox.x - 1000}" y="${this.viewBox.y - 1000}" width="${this.viewBox.w + 2000}" height="${this.viewBox.h + 2000}" fill="url(#gbx-grid-lg)"/>`
       : '';
 
-    // 1. Planetary carrier connector arms (geometry only; badge rendered in top labels layer!)
+    // 1. Planetary carrier connector arms & Sun↔Planet / Planet↔Ring mesh lines (badge rendered in top labels layer!)
+    const highlightedMemberElIds = new Set();
     const planetarySVG = (project.planetaryStages || []).map((stage) => {
       const sunEl = elementsById.get(stage.sunElementId);
+      const planetEl = elementsById.get(stage.planetElementId);
+      const ringEl = elementsById.get(stage.ringElementId);
       const pinShaft = shaftsById.get(stage.planetPinShaftId);
       const carrierShaft = shaftsById.get(stage.carrierShaftId);
       if (!pinShaft || !carrierShaft) return '';
 
       const isSel = this.store.isSelected('planetary', stage.id);
+      if (isSel) {
+        if (stage.sunElementId) highlightedMemberElIds.add(stage.sunElementId);
+        if (stage.planetElementId) highlightedMemberElIds.add(stage.planetElementId);
+        if (stage.ringElementId) highlightedMemberElIds.add(stage.ringElementId);
+      }
+
       const stroke = isSel ? '#ff800d' : '#334155';
+      const meshStroke = isSel ? '#ff800d' : 'rgba(255,128,13,0.45)';
+      const meshWidth = isSel ? 2.2 : 1.3;
+      const meshDash = isSel ? '7,4' : '3,3';
+
       const pinLen = getShaftTotalLength(pinShaft);
-      const pinEndX = pinShaft.x + pinLen;
+      const carLen = getShaftTotalLength(carrierShaft);
+      const pinMidX = pinShaft.x + pinLen / 2;
+      const carMidX = carrierShaft.x + carLen / 2;
+      const carrierOnLeft = carMidX < pinMidX;
+      const pinArmX = carrierOnLeft ? pinShaft.x : (pinShaft.x + pinLen);
+      const carArmX = carrierOnLeft ? (carrierShaft.x + carLen - 12) : (carrierShaft.x + 12);
       const pinY = pinShaft.y;
-      const carStartX = carrierShaft.x;
       const carY = carrierShaft.y;
+
+      const pSun = sunEl ? getElementWorldPos(sunEl, shaftsById) : null;
+      const pPlan = planetEl ? getElementWorldPos(planetEl, shaftsById) : null;
+      const pRing = ringEl ? getElementWorldPos(ringEl, shaftsById) : null;
+
+      const sunPlanetLine = pSun
+        ? `<line x1="${pSun.x}" y1="${pSun.y}" x2="${pPlan ? pPlan.x : pSun.x}" y2="${pPlan ? pPlan.y : pinY}" stroke="${meshStroke}" stroke-width="${meshWidth}" stroke-dasharray="${meshDash}"/>`
+        : '';
+      let planetRingLine = '';
+      if (pPlan && pRing && ringEl) {
+        const rRing = Math.max(12, getPitchDiameter(ringEl) / 2);
+        const sideDir = pPlan.y <= pRing.y ? -1 : 1;
+        const ringToothY = pRing.y + sideDir * rRing;
+        planetRingLine = `<line x1="${pPlan.x}" y1="${pPlan.y}" x2="${pRing.x}" y2="${ringToothY}" stroke="${meshStroke}" stroke-width="${meshWidth}" stroke-dasharray="${meshDash}"/>`;
+      }
 
       return `
         <g class="planetary-link" data-planetary-id="${stage.id}" style="cursor:pointer;">
-          <path d="M ${pinEndX} ${pinY} L ${carStartX + 12} ${pinY} L ${carStartX + 12} ${carY}"
+          <path d="M ${pinArmX} ${pinY} L ${carArmX} ${pinY} L ${carArmX} ${carY}"
                 fill="none" stroke="${stroke}" stroke-width="3" stroke-linejoin="round"/>
-          <circle cx="${pinEndX}" cy="${pinY}" r="3.5" fill="${stroke}"/>
-          <circle cx="${carStartX + 12}" cy="${carY}" r="4" fill="${stroke}"/>
-          ${sunEl ? `<line x1="${getElementWorldPos(sunEl, shaftsById).x}" y1="${carY}" x2="${getElementWorldPos(sunEl, shaftsById).x}" y2="${pinY}" stroke="rgba(255,128,13,0.45)" stroke-width="1.3" stroke-dasharray="3,3"/>` : ''}
+          <circle cx="${pinArmX}" cy="${pinY}" r="3.5" fill="${stroke}"/>
+          <circle cx="${carArmX}" cy="${carY}" r="4" fill="${stroke}"/>
+          ${sunPlanetLine}
+          ${planetRingLine}
         </g>
       `;
     }).join('');
@@ -795,6 +1383,10 @@ export class GearboxSketcher2D {
       const p1 = getElementWorldPos(g1, shaftsById);
       const p2 = getElementWorldPos(g2, shaftsById);
       const isSel = this.store.isSelected('mesh', mesh.id);
+      if (isSel) {
+        highlightedMemberElIds.add(mesh.gear1Id);
+        highlightedMemberElIds.add(mesh.gear2Id);
+      }
       const mx = (p1.x + p2.x) / 2;
       const my = (p1.y + p2.y) / 2;
 
@@ -847,8 +1439,12 @@ export class GearboxSketcher2D {
       `;
     }).join('');
 
-    // 3. Stepped / hollow shafts (geometry only; labels rendered in top layer!)
-    const shaftsSVG = (project.shafts || []).map((shaft) => {
+    // 3. Stepped / hollow shafts (geometry only; sorted by 2D drawOrder; labels rendered in top layer!)
+    const orderedShafts = (project.shafts || [])
+      .map((s, idx) => ({ s, idx, order: Number(s.drawOrder) || 0 }))
+      .sort((a, b) => a.order - b.order || a.idx - b.idx)
+      .map((o) => o.s);
+    const shaftsSVG = orderedShafts.map((shaft) => {
       const isSel = this.store.isSelected('shaft', shaft.id);
       const totalLen = getShaftTotalLength(shaft);
       const stroke = isSel ? '#ff800d' : '#1b1f26';
@@ -860,10 +1456,24 @@ export class GearboxSketcher2D {
         const rBore = Math.max(0, Math.min(rVis - 1, (Number(seg.idBore) || 0) / 2));
         const x0 = acc;
         acc += len;
+        if (rBore > 1) {
+          // Hollow shaft / outer ring hub drum: draw top & bottom walls only so the bore stays transparent
+          // and any concentric inner shafts/gears remain visible and directly clickable.
+          const wall = rVis - rBore;
+          const fill = isSel ? '#fff3e6' : '#f1f5f9';
+          const sw = isSel ? 2.2 : 1.5;
+          return `
+            <rect x="${x0}" y="${-rVis}" width="${len}" height="${wall}"
+                  fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>
+            <rect x="${x0}" y="${rBore}" width="${len}" height="${wall}"
+                  fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>
+            <line x1="${x0}" y1="${-rBore}" x2="${x0 + len}" y2="${-rBore}" stroke="#64748b" stroke-width="0.9" stroke-dasharray="3,2"/>
+            <line x1="${x0}" y1="${rBore}" x2="${x0 + len}" y2="${rBore}" stroke="#64748b" stroke-width="0.9" stroke-dasharray="3,2"/>
+          `;
+        }
         return `
           <rect x="${x0}" y="${-rVis}" width="${len}" height="${rVis * 2}"
                 fill="${isSel ? '#fff3e6' : '#f1f5f9'}" stroke="${stroke}" stroke-width="${isSel ? 2.2 : 1.5}"/>
-          ${rBore > 1 ? `<rect x="${x0}" y="${-rBore}" width="${len}" height="${rBore * 2}" fill="#cfd5dd" stroke="#64748b" stroke-width="0.8" stroke-dasharray="3,2"/>` : ''}
         `;
       }).join('');
 
@@ -873,24 +1483,43 @@ export class GearboxSketcher2D {
           <g transform="translate(${shaft.x}, ${shaft.y}) rotate(${rot})">
             ${segRects}
             <line x1="-14" y1="0" x2="${totalLen + 14}" y2="0"
-                  stroke="#64748b" stroke-width="1" stroke-dasharray="10,3,2,3"/>
+                  stroke="#64748b" stroke-width="1" stroke-dasharray="10,3,2,3" pointer-events="none"/>
           </g>
         </g>
       `;
     }).join('');
 
-    // 4. Mounted elements (ISO 3952 symbols only; labels rendered in top layer!)
+    // 4. Mounted elements (ISO 3952 symbols only; sorted by 2D drawOrder; labels rendered in top layer!)
     const couplingPart2List = [];
-    const elementsSVG = (project.elements || []).map((el) => {
+    const orderedElements = (project.elements || [])
+      .map((e, idx) => ({ e, idx, order: Number(e.drawOrder) || 0 }))
+      .sort((a, b) => a.order - b.order || a.idx - b.idx)
+      .map((o) => o.e);
+    const elementsSVG = orderedElements.map((el) => {
       const shaft = shaftsById.get(el.shaftId);
       if (!shaft) return '';
       const pos = getElementWorldPos(el, shaftsById);
       const od = getShaftDiameterAt(shaft, el.z);
       const isSel = this.store.isSelected('element', el.id);
+      const isMemberHighlighted = !isSel && highlightedMemberElIds.has(el.id);
+
+      let memberHalo = '';
+      if (isMemberHighlighted && (el.type === 'cylindrical_gear' || el.type === 'bevel_gear')) {
+        const bg = el.type === 'bevel_gear' ? getBevelGearGeometry(el, project) : null;
+        const rHalo = bg ? bg.rOuter : Math.max(12, getPitchDiameter(el)) / 2;
+        const fwHalo = bg ? bg.axialLength : Math.max(8, Number(el.faceWidth) || 36);
+        const backingHalo = bg ? Math.max(0, Number(bg.backing) || 0) : 0;
+        const dirHalo = el.coneSide < 0 ? -1 : 1;
+        const minXHalo = bg ? Math.min(-dirHalo * (fwHalo / 2 + backingHalo), dirHalo * (fwHalo / 2)) : -fwHalo / 2;
+        const totWHalo = fwHalo + backingHalo;
+        const pad = 5;
+        memberHalo = `<rect x="${minXHalo - pad}" y="${-rHalo - pad}" width="${totWHalo + pad * 2}" height="${2 * rHalo + pad * 2}" rx="6"
+          fill="rgba(255,128,13,0.10)" stroke="#ff800d" stroke-width="2" stroke-dasharray="7,4" pointer-events="none"/>`;
+      }
 
       let inner = '';
-      if (el.type === 'cylindrical_gear') inner = renderCylindricalGearSVG(el, od, isSel);
-      else if (el.type === 'bevel_gear') inner = renderBevelGearSVG(el, od, isSel);
+      if (el.type === 'cylindrical_gear') inner = memberHalo + renderCylindricalGearSVG(el, od, isSel);
+      else if (el.type === 'bevel_gear') inner = memberHalo + renderBevelGearSVG(el, od, isSel, getBevelGearGeometry(el, project));
       else if (el.type === 'bearing') inner = renderBearingSVG(el, od, isSel);
       else if (el.type === 'coupling') {
         const linkedShaft = el.couplingType !== 'clutch' && el.linkedShaftId ? shaftsById.get(el.linkedShaftId) : null;

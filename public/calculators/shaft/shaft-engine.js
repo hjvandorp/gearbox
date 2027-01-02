@@ -153,8 +153,8 @@
       const sR = segs[i + 1];
       zStep += Math.max(1, Number(sL.length) || 0);
 
-      const dL = Math.max(6, Number(sL.od) || 40);
-      const dR = Math.max(6, Number(sR.od) || 40);
+      const dL = Math.max(6, Number(sL.isIntegral ? (sL.rootDia || sL.od) : sL.od) || 40);
+      const dR = Math.max(6, Number(sR.isIntegral ? (sR.rootDia || sR.od) : sR.od) || 40);
       if (Math.abs(dL - dR) < 0.2) continue;
 
       const D = Math.max(dL, dR);
@@ -229,11 +229,195 @@
     };
   }
 
+  function copyEdge(src, side, fallback = { edge: 'none', val: 0, angle: 45, undercut: null }) {
+    if (!src) return { ...fallback };
+    return {
+      edge: src[`${side}Edge`] || fallback.edge,
+      val: Number(src[`${side}Val`] ?? fallback.val),
+      angle: Number(src[`${side}Angle`] ?? fallback.angle),
+      undercut: src[`${side}Undercut`] ? JSON.parse(JSON.stringify(src[`${side}Undercut`])) : (fallback.undercut || null)
+    };
+  }
+
+  function applyEdge(dst, side, cfg) {
+    dst[`${side}Edge`] = cfg.edge || 'none';
+    dst[`${side}Val`] = Number(cfg.val) || 0;
+    dst[`${side}Angle`] = Number(cfg.angle ?? 45);
+    if (cfg.undercut) dst[`${side}Undercut`] = JSON.parse(JSON.stringify(cfg.undercut));
+    else delete dst[`${side}Undercut`];
+  }
+
+  /**
+   * Splice non-straddling integral component blanks (e.g. integral gears) into base shaft segments.
+   * Each integral blank lies wholly inside one base segment, so its 4 corners (blankLeft, blankRight,
+   * hostLeft, hostRight) belong cleanly to the integral feature and survive gear dimension updates.
+   */
+  function mergeIntegralFeatures(baseSegments, integralFeatures, savedIntegralEdges = {}) {
+    const validFeats = (integralFeatures || [])
+      .filter((f) => f && !f.straddlesStep && Number(f.length) > 0.5 && Number(f.od) > 6)
+      .sort((a, b) => a.zStart - b.zStart);
+
+    if (validFeats.length === 0) {
+      return (baseSegments || []).map((s, idx) => ({ ...JSON.parse(JSON.stringify(s)), _baseIdx: idx }));
+    }
+
+    const out = [];
+    let zCursor = 0;
+
+    for (let bIdx = 0; bIdx < (baseSegments || []).length; bIdx += 1) {
+      const seg = baseSegments[bIdx];
+      const segL = Math.max(1, Number(seg.length) || 40);
+      const segStart = zCursor;
+      const segEnd = zCursor + segL;
+      zCursor = segEnd;
+
+      // Collect integral features wholly inside this base segment
+      const inside = validFeats.filter(
+        (f) => f.zStart >= segStart - 0.5 && f.zEnd <= segEnd + 0.5
+      );
+
+      if (inside.length === 0) {
+        out.push({ ...JSON.parse(JSON.stringify(seg)), _baseIdx: bIdx });
+        continue;
+      }
+
+      const segLeftCfg = copyEdge(seg, 'left');
+      const segRightCfg = copyEdge(seg, 'right');
+      let pos = segStart;
+
+      for (let k = 0; k < inside.length; k += 1) {
+        const f = inside[k];
+        const fStart = Math.max(pos, Math.min(segEnd, f.zStart));
+        const fEnd = Math.max(fStart + 1, Math.min(segEnd, f.zEnd));
+        const saved = savedIntegralEdges?.[f.elementId] || {};
+
+        const hostLeftCfg = saved.hostLeft || { edge: 'fillet', val: 2.0, angle: 45, undercut: null };
+        const blankLeftCfg = saved.blankLeft || { edge: 'chamfer', val: 1.5, angle: 45, undercut: null };
+        const blankRightCfg = saved.blankRight || { edge: 'chamfer', val: 1.5, angle: 45, undercut: null };
+
+        // Left host stub before this integral blank
+        const leftStubLen = fStart - pos;
+        if (leftStubLen > 0.5) {
+          const stub = {
+            id: seg.id,
+            length: Number(leftStubLen.toFixed(3)),
+            od: Number(seg.od) || 40,
+            idBore: Number(seg.idBore) || 0,
+            _baseIdx: bIdx,
+            _hostStubOf: f.elementId,
+            _hostSide: 'left'
+          };
+          applyEdge(stub, 'left', k === 0 ? segLeftCfg : (savedIntegralEdges?.[inside[k - 1].elementId]?.hostRight || { edge: 'fillet', val: 2.0, angle: 45, undercut: null }));
+          applyEdge(stub, 'right', hostLeftCfg);
+          out.push(stub);
+        } else if (out.length > 0 && k > 0) {
+          // Adjacent integral blanks touching directly
+        }
+
+        // Integral Blank segment itself
+        const blankSeg = {
+          length: Number((fEnd - fStart).toFixed(3)),
+          od: Number(f.od),
+          rootDia: Number(f.rootDia) || Number(f.od),
+          hostOd: Number(seg.od) || 40,
+          idBore: Number(seg.idBore) || 0,
+          isIntegral: true,
+          integralElementId: f.elementId,
+          integralCode: f.code || '',
+          integralName: f.name || 'Integral Blank',
+          _baseIdx: bIdx
+        };
+        applyEdge(blankSeg, 'left', blankLeftCfg);
+        applyEdge(blankSeg, 'right', blankRightCfg);
+        out.push(blankSeg);
+
+        pos = fEnd;
+      }
+
+      // Trailing right host stub after the last integral blank in this segment
+      const rightStubLen = segEnd - pos;
+      if (rightStubLen > 0.5) {
+        const lastFeat = inside[inside.length - 1];
+        const savedLast = savedIntegralEdges?.[lastFeat.elementId] || {};
+        const hostRightCfg = savedLast.hostRight || { edge: 'fillet', val: 2.0, angle: 45, undercut: null };
+        const stub = {
+          id: seg.id,
+          length: Number(rightStubLen.toFixed(3)),
+          od: Number(seg.od) || 40,
+          idBore: Number(seg.idBore) || 0,
+          _baseIdx: bIdx,
+          _hostStubOf: lastFeat.elementId,
+          _hostSide: 'right'
+        };
+        applyEdge(stub, 'left', hostRightCfg);
+        applyEdge(stub, 'right', segRightCfg);
+        out.push(stub);
+      }
+    }
+
+    return out;
+  }
+
+  /**
+   * Extract clean base shaft segments (without integral gear blanks) and a map of
+   * per-integral-component edge configs (blankLeft, blankRight, hostLeft, hostRight)
+   * so committing back to Gearbox Studio never turns the 2D shaft into a gear-OD step.
+   */
+  function extractBaseSegmentsAndIntegralEdges(mergedSegments, prevIntegralEdges = {}) {
+    const integralEdgesById = JSON.parse(JSON.stringify(prevIntegralEdges || {}));
+    const baseGroups = new Map(); // _baseIdx -> array of segments
+
+    const segs = mergedSegments || [];
+    for (let i = 0; i < segs.length; i += 1) {
+      const s = segs[i];
+      if (s.isIntegral && s.integralElementId) {
+        const eid = s.integralElementId;
+        const entry = integralEdgesById[eid] || {};
+        entry.blankLeft = copyEdge(s, 'left');
+        entry.blankRight = copyEdge(s, 'right');
+        const prev = segs[i - 1];
+        const next = segs[i + 1];
+        if (prev && !prev.isIntegral && prev._baseIdx === s._baseIdx) {
+          entry.hostLeft = copyEdge(prev, 'right');
+        }
+        if (next && !next.isIntegral && next._baseIdx === s._baseIdx) {
+          entry.hostRight = copyEdge(next, 'left');
+        }
+        integralEdgesById[eid] = entry;
+      }
+
+      const key = s._baseIdx !== undefined ? `b:${s._baseIdx}` : `u:${i}`;
+      if (!baseGroups.has(key)) baseGroups.set(key, []);
+      baseGroups.get(key).push(s);
+    }
+
+    const baseSegments = [];
+    for (const group of baseGroups.values()) {
+      const totalL = group.reduce((sum, x) => sum + Math.max(1, Number(x.length) || 0), 0);
+      const first = group[0];
+      const last = group[group.length - 1];
+      const host = group.find((x) => !x.isIntegral) || first;
+      const baseSeg = {
+        id: host.id,
+        length: Number(totalL.toFixed(3)),
+        od: Number(host.isIntegral ? (host.hostOd || host.od) : host.od) || 40,
+        idBore: Number(host.idBore) || 0
+      };
+      applyEdge(baseSeg, 'left', copyEdge(first, 'left'));
+      applyEdge(baseSeg, 'right', copyEdge(last, 'right'));
+      baseSegments.push(baseSeg);
+    }
+
+    return { baseSegments, integralEdgesById };
+  }
+
   root.ShaftEngine = {
     MATERIALS,
     computeUndercutGeometry,
     petersonFilletKt,
     getInternalBoreAt,
+    mergeIntegralFeatures,
+    extractBaseSegmentsAndIntegralEdges,
     evaluateShaft
   };
 })(window);

@@ -113,7 +113,7 @@ test('Group in-place editing sets modified flag (cleared on save), and supports 
 });
 
 test('Free-on-shaft motor/load may sit fully off-shaft if engaged with a 3-interface clutch by respective engaged widths', () => {
-  const s1 = createShaft({ id: 's1', name: 'Shaft 1', x: 100, y: 100, length: 120 });
+  const s1 = createShaft({ id: 's1', name: 'Shaft 1', x: 100, y: 100, length: 120, segments: [{ id: 'seg1', length: 120, od: 40, idBore: 0 }] });
   // Clutch at right end of shaft: z=115, width=30, axialTravel=30 -> bbox [85, 145]
   //   Shaft overlap: [85, 120] = 35 mm >= engagedWidth1 (15 mm) -> OK!
   //   Interface 2 (Element 1): engagedWidth2 = 12 mm
@@ -126,7 +126,7 @@ test('Free-on-shaft motor/load may sit fully off-shaft if engaged with a 3-inter
   // Element 2 (free gear) on shaft at z=81, faceWidth=36 -> [63, 99]
   //   Overlap with clutch bbox [85, 145] is [85, 99] = 14 mm == engagedWidth3!
   const gear1 = createElement('cylindrical_gear', {
-    id: 'g_on', name: 'Free Gear', shaftId: 's1', z: 81, faceWidth: 36, hubConnection: 'free'
+    id: 'g_on', name: 'Free Gear', shaftId: 's1', z: 81, faceWidth: 36, hubConnection: 'free', mountingMode: 'default'
   });
   const clutch = createElement('coupling', {
     id: 'c3', name: '3-Interface Clutch', shaftId: 's1', z: 115,

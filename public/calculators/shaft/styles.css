@@ -183,7 +183,7 @@ input:focus, select:focus { outline: none; border-color: var(--primary-color); }
 
 .data-table td { font-family: var(--mono-font); }
 
-.edit-table input[type="number"] { width: 58px; padding: 4px 6px; }
+.edit-table input[type="number"] { width: 84px; min-width: 78px; padding: 4px 6px; font-family: var(--mono-font); }
 .edit-table select { max-width: 105px; padding: 4px 5px; }
 
 .table-note {

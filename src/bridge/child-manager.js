@@ -6,7 +6,17 @@
  */
 
 import { createSyncChannel, openChildWindow } from '../platform/platform.js';
-import { getPitchDiameter, computeWorkingCenterDistance, getShaftDiameterAt } from '../model/schema.js';
+import {
+  getPitchDiameter,
+  computeWorkingCenterDistance,
+  getShaftDiameterAt,
+  getShaftSegmentAt,
+  getIntegralBlankGeometry,
+  getBearingRelativeRPM,
+  computeGearMountingGeometry,
+  getGearMeshes,
+  getConnectedCylindricalTrain
+} from '../model/schema.js';
 
 const CHANNEL_NAME = 'gearbox-studio-sync-v1';
 
@@ -17,6 +27,9 @@ export class ChildWindowManager {
     this.channel = createSyncChannel(CHANNEL_NAME);
     this.openWindows = new Map(); // targetId -> { win, targetKind, calcType }
     this._committingTargetId = null;
+    this._batchResolver = null; // { targetId, resolve } when headless batch rating is awaiting a commit
+    this._batchCancelled = false;
+    this._batchRunning = false;
 
     this.channel.addEventListener('message', (e) => this._handleMessage(e.data));
   }
@@ -52,9 +65,12 @@ export class ChildWindowManager {
       if (item.type === 'bearing') {
         calcType = 'bearing';
       } else if (item.type === 'cylindrical_gear') {
-        // If gear belongs to a mesh or planetary stage, open the stage/mesh so both gears stay synced!
-        if (item.meshId) {
-          targetId = item.meshId;
+        // If gear belongs to one or more meshes or a planetary stage, open the mesh/stage so partners stay synced
+        const linkedMesh = (item.meshId && project.meshes.find((m) => m.id === item.meshId))
+          || getGearMeshes(project, item.id)[0]
+          || null;
+        if (linkedMesh) {
+          targetId = linkedMesh.id;
           targetKind = 'mesh';
         } else {
           const plan = project.planetaryStages.find(
@@ -67,8 +83,11 @@ export class ChildWindowManager {
         }
         calcType = 'cylindrical';
       } else if (item.type === 'bevel_gear') {
-        if (item.meshId) {
-          targetId = item.meshId;
+        const linkedMesh = (item.meshId && project.meshes.find((m) => m.id === item.meshId))
+          || getGearMeshes(project, item.id)[0]
+          || null;
+        if (linkedMesh) {
+          targetId = linkedMesh.id;
           targetKind = 'mesh';
         }
         calcType = 'bevel';
@@ -131,7 +150,130 @@ export class ChildWindowManager {
 
     if (msg.type === 'child:commit') {
       this._applyCommit(msg);
+      if (this._batchResolver && msg.targetId === this._batchResolver.targetId) {
+        const res = this._batchResolver.resolve;
+        this._batchResolver = null;
+        res(true);
+      }
     }
+  }
+
+  /**
+   * Cancel an in-progress headless batch rating run.
+   */
+  cancelBatchRating() {
+    this._batchCancelled = true;
+    if (this._batchResolver) {
+      const res = this._batchResolver.resolve;
+      this._batchResolver = null;
+      res(false);
+    }
+  }
+
+  /**
+   * Sequentially run detailed calculations for all (or only unrated) meshes, planetary stages,
+   * shafts, and bearings using a hidden off-screen iframe so results are 100% identical to
+   * opening each calculator manually, with zero popups.
+   */
+  async runAllRatings({ onlyUnrated = false, onProgress = null } = {}) {
+    if (this._batchRunning) return { completed: 0, total: 0, cancelled: false };
+    this._batchRunning = true;
+    this._batchCancelled = false;
+
+    const proj = this.store.project;
+    const queue = [];
+
+    for (const m of proj.meshes || []) {
+      if (onlyUnrated && m.ratings) continue;
+      queue.push({
+        targetId: m.id,
+        targetKind: 'mesh',
+        calcType: m.meshType === 'bevel' ? 'bevel' : 'cylindrical',
+        name: m.name
+      });
+    }
+    for (const p of proj.planetaryStages || []) {
+      if (onlyUnrated && p.ratings) continue;
+      queue.push({
+        targetId: p.id,
+        targetKind: 'planetary',
+        calcType: 'cylindrical',
+        name: p.name
+      });
+    }
+    for (const s of proj.shafts || []) {
+      if (onlyUnrated && s.ratings) continue;
+      queue.push({
+        targetId: s.id,
+        targetKind: 'shaft',
+        calcType: 'shaft',
+        name: s.name
+      });
+    }
+    for (const b of (proj.elements || []).filter((e) => e.type === 'bearing')) {
+      if (onlyUnrated && b.ratings) continue;
+      queue.push({
+        targetId: b.id,
+        targetKind: 'element',
+        calcType: 'bearing',
+        name: b.name
+      });
+    }
+
+    const total = queue.length;
+    if (total === 0) {
+      this._batchRunning = false;
+      this.onNotify('All components are already rated.');
+      return { completed: 0, total: 0, cancelled: false };
+    }
+
+    let completed = 0;
+    const unitSystem = proj.meta?.unitSystem || 'metric';
+
+    for (let i = 0; i < queue.length; i += 1) {
+      if (this._batchCancelled) break;
+      const job = queue[i];
+      onProgress?.({ running: true, done: completed, total, currentName: job.name });
+
+      await new Promise((resolve) => {
+        const iframe = document.createElement('iframe');
+        iframe.style.cssText = 'position:fixed;left:-10000px;top:-10000px;width:1280px;height:900px;opacity:0;pointer-events:none;border:0;';
+        let finished = false;
+        const cleanup = (ok) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          if (this._batchResolver?.targetId === job.targetId) this._batchResolver = null;
+          try { iframe.remove(); } catch (_) {}
+          resolve(ok);
+        };
+
+        this._batchResolver = { targetId: job.targetId, resolve: cleanup };
+        const timer = setTimeout(() => cleanup(false), 8000);
+
+        const qs = new URLSearchParams({
+          gbxTarget: job.targetId,
+          gbxKind: job.targetKind,
+          gbxChannel: CHANNEL_NAME,
+          gbxUnits: unitSystem,
+          gbxAutoRate: '1'
+        });
+        iframe.src = `./calculators/${job.calcType}/index.html?${qs.toString()}`;
+        document.body.appendChild(iframe);
+      });
+
+      if (!this._batchCancelled) completed += 1;
+      onProgress?.({ running: !this._batchCancelled && completed < total, done: completed, total, currentName: job.name });
+    }
+
+    const wasCancelled = this._batchCancelled;
+    this._batchRunning = false;
+    this._batchCancelled = false;
+    onProgress?.({ running: false, done: completed, total, currentName: '' });
+    this.onNotify(wasCancelled
+      ? `Batch rating cancelled (${completed}/${total} completed).`
+      : `Completed ratings for ${completed}/${total} components.`);
+    return { completed, total, cancelled: wasCancelled };
   }
 
   /**
@@ -191,11 +333,44 @@ export class ChildWindowManager {
         .filter((e) => e.shaftId === shaft.id)
         .map((e) => ({ code: codeById.get(e.id) || '', name: e.name, z: e.z, type: e.type }));
 
+      const integralFeatures = [];
+      for (const e of project.elements) {
+        if (e.shaftId !== shaft.id || e.hubConnection !== 'integral') continue;
+        const blank = getIntegralBlankGeometry(e);
+        if (!blank) continue;
+        const z = Number(e.z) || 0;
+        const zStart = z - blank.width / 2;
+        const zEnd = z + blank.width / 2;
+        const segInfo = getShaftSegmentAt(shaft, z);
+        const segs = shaft.segments || [];
+        const prevSeg = segInfo.index > 0 ? segs[segInfo.index - 1] : null;
+        const nextSeg = segInfo.index < segs.length - 1 ? segs[segInfo.index + 1] : null;
+        const straddlesStep = Boolean(
+          (prevSeg && Math.abs((Number(prevSeg.od) || 40) - segInfo.od) > 0.5 && zStart < segInfo.zStart - 0.5)
+          || (nextSeg && Math.abs((Number(nextSeg.od) || 40) - segInfo.od) > 0.5 && zEnd > segInfo.zEnd + 0.5)
+        );
+        integralFeatures.push({
+          elementId: e.id,
+          code: codeById.get(e.id) || '',
+          name: e.name,
+          type: e.type,
+          z,
+          zStart: Number(zStart.toFixed(3)),
+          zEnd: Number(zEnd.toFixed(3)),
+          length: blank.width,
+          od: blank.od,
+          rootDia: blank.rootDia,
+          segIndex: segInfo.index,
+          straddlesStep
+        });
+      }
+
       return {
         label: shaft.name,
         payload: shaft.detailedPayload || null,
         geometry: {
           segments: shaft.segments,
+          integralFeatures,
           bores: shaft.bores || [],
           centerDrills: shaft.centerDrills || null,
           material: shaft.material
@@ -217,6 +392,18 @@ export class ChildWindowManager {
 
       if (mesh.meshType === 'bevel') {
         const de2 = g2 ? getPitchDiameter(g2) : 176;
+        const s1 = g1 ? project.shafts.find((s) => s.id === g1.shaftId) : null;
+        const s2 = g2 ? project.shafts.find((s) => s.id === g2.shaftId) : null;
+        const bore1 = g1 ? (Number(g1.bore) > 0 ? Number(g1.bore) : (s1 ? getShaftDiameterAt(s1, g1.z) : 0)) : 0;
+        const bore2 = g2 ? (Number(g2.bore) > 0 ? Number(g2.bore) : (s2 ? getShaftDiameterAt(s2, g2.z) : 0)) : 0;
+        const m1 = g1 ? computeGearMountingGeometry(g1, project) : null;
+        const m2 = g2 ? computeGearMountingGeometry(g2, project) : null;
+        let bevelMountingType = null;
+        if (m1?.hasSpan && m2?.hasSpan) {
+          const c1 = m1.mountType === 'cantilever' ? 1 : 0;
+          const c2 = m2.mountType === 'cantilever' ? 1 : 0;
+          bevelMountingType = (c1 + c2 === 0) ? 'none' : (c1 + c2 === 2) ? 'both' : 'one';
+        }
         return {
           label: mesh.name,
           payload: mesh.detailedPayload || null,
@@ -228,12 +415,26 @@ export class ChildWindowManager {
             spiralAngle: g1?.spiralAngle ?? g2?.spiralAngle ?? 35,
             shaftAngle: mesh.shaftAngle || 90,
             toothType: g1?.toothType || 'spiral',
-            hand1: g1?.hand || 'LH'
+            hand1: g1?.hand || 'LH',
+            materialQuality1: g1?.materialQuality || 'MQ',
+            materialQuality2: g2?.materialQuality || 'MQ',
+            bore1,
+            bore2,
+            blankOpts: mesh.blankOpts || null,
+            mounting: {
+              g1: m1 ? { dsh: m1.dsh, hasSpan: m1.hasSpan, bearingSpan: m1.bearingSpan, spanOffset: m1.spanOffset, mountType: m1.mountType } : null,
+              g2: m2 ? { dsh: m2.dsh, hasSpan: m2.hasSpan, bearingSpan: m2.bearingSpan, spanOffset: m2.spanOffset, mountType: m2.mountType } : null,
+              bevelMountingType
+            }
           },
           loads
         };
       }
 
+      const m1 = g1 ? computeGearMountingGeometry(g1, project) : null;
+      const m2 = g2 ? computeGearMountingGeometry(g2, project) : null;
+      const s1 = g1 ? kinematics.gearMeshStatsById?.get(g1.id) : null;
+      const s2 = g2 ? kinematics.gearMeshStatsById?.get(g2.id) : null;
       return {
         label: mesh.name,
         payload: mesh.detailedPayload || null,
@@ -249,7 +450,19 @@ export class ChildWindowManager {
           b2: g2?.faceWidth || 36,
           x1: Number(g1?.profileShift) || 0,
           x2: Number(g2?.profileShift) || 0,
-          workingCenterDistance: Number(mesh.workingCenterDistance) || (computeWorkingCenterDistance(g1, g2).valid ? Number(computeWorkingCenterDistance(g1, g2).aw.toFixed(3)) : null)
+          materialQuality1: g1?.materialQuality || 'MQ',
+          materialQuality2: g2?.materialQuality || 'MQ',
+          workingCenterDistance: Number(mesh.workingCenterDistance) || (computeWorkingCenterDistance(g1, g2).valid ? Number(computeWorkingCenterDistance(g1, g2).aw.toFixed(3)) : null),
+          trainContext: {
+            g1IsIdler: Boolean(s1?.isIdler),
+            g2IsIdler: Boolean(s2?.isIdler),
+            g1ContactsPerRev: s1?.contactsPerRev || 1,
+            g2ContactsPerRev: s2?.contactsPerRev || 1
+          },
+          mounting: {
+            g1: m1 ? { dsh: m1.dsh, di: m1.di, hasSpan: m1.hasSpan, bearingSpan: m1.bearingSpan, spanOffset: m1.spanOffset, mountType: m1.mountType } : null,
+            g2: m2 ? { dsh: m2.dsh, di: m2.di, hasSpan: m2.hasSpan, bearingSpan: m2.bearingSpan, spanOffset: m2.spanOffset, mountType: m2.mountType } : null
+          }
         },
         loads
       };
@@ -263,6 +476,9 @@ export class ChildWindowManager {
       const ring = elementsById.get(stage.ringElementId);
       const pr = kinematics.planetary.find((p) => p.stageId === stage.id);
 
+      const mS = sun ? computeGearMountingGeometry(sun, project) : null;
+      const mP = planet ? computeGearMountingGeometry(planet, project) : null;
+      const mR = ring ? computeGearMountingGeometry(ring, project) : null;
       return {
         label: stage.name,
         payload: stage.detailedPayload || null,
@@ -278,7 +494,15 @@ export class ChildWindowManager {
           numPlanets: stage.numPlanets || 3,
           b1: sun?.faceWidth || 40,
           b2: planet?.faceWidth || 40,
-          b3: ring?.faceWidth || planet?.faceWidth || 40
+          b3: ring?.faceWidth || planet?.faceWidth || 40,
+          materialQuality1: sun?.materialQuality || 'MQ',
+          materialQuality2: planet?.materialQuality || 'MQ',
+          materialQuality3: ring?.materialQuality || 'MQ',
+          mounting: {
+            g1: mS ? { dsh: mS.dsh, di: mS.di, hasSpan: mS.hasSpan, bearingSpan: mS.bearingSpan, spanOffset: mS.spanOffset, mountType: mS.mountType } : null,
+            g2: mP ? { dsh: mP.dsh, di: mP.di, hasSpan: mP.hasSpan, bearingSpan: mP.bearingSpan, spanOffset: mP.spanOffset, mountType: mP.mountType } : null,
+            g3: mR ? { dsh: mR.dsh, di: mR.di, hasSpan: mR.hasSpan, bearingSpan: mR.bearingSpan, spanOffset: mR.spanOffset, mountType: mR.mountType } : null
+          }
         },
         loads: pr ? { speedRPM: pr.nSun, torqueNm: pr.tSun, powerKW: (pr.tSun * Math.abs(pr.nSun) * Math.PI) / 30000 } : {}
       };
@@ -323,7 +547,7 @@ export class ChildWindowManager {
           width: el.width
         },
         loads: {
-          speedRPM: sr?.solved ? Math.abs(sr.speedRPM) : 1000,
+          speedRPM: getBearingRelativeRPM(el, project, kinematics) || (sr?.solved ? Math.abs(sr.speedRPM) : 1000),
           Fr,
           Fa,
           tiltMrad
@@ -443,8 +667,39 @@ export class ChildWindowManager {
             if (Number.isFinite(geometry.b2) && g2) g2.faceWidth = geometry.b2;
             if (Number.isFinite(geometry.x1) && g1) g1.profileShift = Number(geometry.x1.toFixed(4));
             if (Number.isFinite(geometry.x2) && g2) g2.profileShift = Number(geometry.x2.toFixed(4));
+            if (geometry.materialQuality1 && g1) g1.materialQuality = geometry.materialQuality1;
+            if (geometry.materialQuality2 && g2) g2.materialQuality = geometry.materialQuality2;
             if (Number.isFinite(geometry.workingCenterDistance) && geometry.workingCenterDistance > 0) {
               mesh.workingCenterDistance = geometry.workingCenterDistance;
+            }
+
+            // Propagate shared module / pressureAngle / helixAngle (with alternating hand)
+            // across all gears in a connected multi-gear cylindrical train (e.g. idler / bogie chains).
+            if (g1) {
+              const train = getConnectedCylindricalTrain(proj, g1.id);
+              if (train.gearIds.size > 2) {
+                const seedHand = g1.hand === 'LH' ? 'LH' : 'RH';
+                const oppHand = seedHand === 'RH' ? 'LH' : 'RH';
+                for (const gid of train.gearIds) {
+                  if (gid === g1.id || gid === g2?.id) continue;
+                  const tg = elementsById.get(gid);
+                  if (!tg) continue;
+                  if (Number.isFinite(geometry.module) && geometry.module > 0) {
+                    tg.module = Number(geometry.module.toFixed(3));
+                  }
+                  if (Number.isFinite(geometry.pressureAngle) && geometry.pressureAngle > 0) {
+                    tg.pressureAngle = geometry.pressureAngle;
+                  }
+                  if (Number.isFinite(geometry.helixAngle)) {
+                    const absBeta = Math.abs(geometry.helixAngle);
+                    tg.helixAngle = absBeta;
+                    if (absBeta > 0.5 && tg.toothType === 'helical') {
+                      const parity = train.parityByGearId.get(gid) ?? 0;
+                      tg.hand = parity === 0 ? seedHand : oppHand;
+                    }
+                  }
+                }
+              }
             }
           } else if (mesh.meshType === 'bevel') {
             if (Number.isFinite(geometry.spiralAngle)) {
@@ -456,6 +711,9 @@ export class ChildWindowManager {
               if (g2) g2.faceWidth = geometry.faceWidth;
             }
             if (Number.isFinite(geometry.shaftAngle)) mesh.shaftAngle = geometry.shaftAngle;
+            if (geometry.blankOpts && typeof geometry.blankOpts === 'object') {
+              mesh.blankOpts = { ...geometry.blankOpts };
+            }
           }
         }
       } else if (targetKind === 'planetary') {
@@ -501,7 +759,7 @@ export class ChildWindowManager {
           if (Number.isFinite(geometry.engagedWidth3) && geometry.engagedWidth3 > 0) el.engagedWidth3 = geometry.engagedWidth3;
         }
       }
-    });
+    }, { preserveRatings: true });
     } finally {
       this._committingTargetId = null;
     }

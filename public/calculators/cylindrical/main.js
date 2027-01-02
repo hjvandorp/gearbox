@@ -4411,22 +4411,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 // Contacts per rev: planets contact both sun and ring => 1 per mesh
                 // For sun or ring in planetary with N_p planets: contacts per rev = numPlanetsVal
-                const contactsPerRevA = (mesh.isPlanetary && !mesh.isPlanetRing && gA === 1) ? numPlanetsVal : 1;
-                const contactsPerRevB = (mesh.isPlanetary && mesh.isPlanetRing && gB === 3) ? numPlanetsVal : 1;
+                // In Gearbox Studio pair mode, honor multi-mesh contacts/rev & idler flags from trainContext
+                const gbxTrain = (config === 'pair' && window.__gbxTrainContext) ? window.__gbxTrainContext : null;
+                const contactsPerRevA = (mesh.isPlanetary && !mesh.isPlanetRing && gA === 1)
+                    ? numPlanetsVal
+                    : (gbxTrain ? Math.max(1, Number(gbxTrain.g1ContactsPerRev) || 1) : 1);
+                const contactsPerRevB = (mesh.isPlanetary && mesh.isPlanetRing && gB === 3)
+                    ? numPlanetsVal
+                    : (gbxTrain ? Math.max(1, Number(gbxTrain.g2ContactsPerRev) || 1) : 1);
 
                 // Number of load cycles NL1 & NL2 based on target life hours
                 const NL1 = Math.max(1e4, effSpeedA * contactsPerRevA * 60.0 * targetLifeHours);
                 const NL2 = Math.max(1e4, effSpeedB * contactsPerRevB * 60.0 * targetLifeHours);
 
                 // Reversed Bending Factor YM determination:
-                // Rule: If idler (gear 2 for 3-gear train, gear 2 & 3 for 4-gear train, or planet), derate once with YM = 0.7.
-                // If global reversed-bending is checked, all gears get YM = 0.7. Do not double-derate (0.7^2).
+                // Rule: If idler (gear 2 for 3-gear train, gear 2 & 3 for 4-gear train, planet, or Gearbox Studio idler),
+                // derate once with YM = 0.7. If global reversed-bending is checked, all gears get YM = 0.7 (no double-derate).
                 const isIdlerA = (config === '3-train' && gA === 2) ||
                     (config === '4-train' && (gA === 2 || gA === 3)) ||
-                    (config === 'planetary' && gA === 2);
+                    (config === 'planetary' && gA === 2) ||
+                    Boolean(gbxTrain?.g1IsIdler);
                 const isIdlerB = (config === '3-train' && gB === 2) ||
                     (config === '4-train' && (gB === 2 || gB === 3)) ||
-                    (config === 'planetary' && gB === 2);
+                    (config === 'planetary' && gB === 2) ||
+                    Boolean(gbxTrain?.g2IsIdler);
 
                 const YM1 = (isReversedBendingGlobal || isIdlerA) ? 0.7 : 1.0;
                 const YM2 = (isReversedBendingGlobal || isIdlerB) ? 0.7 : 1.0;

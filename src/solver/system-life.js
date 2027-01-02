@@ -9,6 +9,8 @@
  *        L10_sys = ( sum( L10_i^(-e) ) )^(-1/e)
  */
 
+import { getBearingRelativeRPM } from '../model/schema.js';
+
 /**
  * Estimate basic dynamic load rating C (N) when the user hasn't yet opened and synced
  * the detailed Bearing Calculator for this bearing.
@@ -130,8 +132,7 @@ export function solveSystemLife(project, kinematics, feaResults) {
   for (const feaBrg of feaResults.bearings || []) {
     const brgEl = elementsById.get(feaBrg.elementId);
     if (!brgEl) continue;
-    const sr = kinematics.shaftsById.get(feaBrg.shaftId);
-    const rpm = sr?.solved ? sr.speedRPM : 0;
+    const rpm = getBearingRelativeRPM(brgEl, project, kinematics);
 
     // Multiply planet-pin bearing count by N_p for Weibull system reliability
     let multiplicity = 1;

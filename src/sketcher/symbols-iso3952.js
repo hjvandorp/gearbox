@@ -25,17 +25,25 @@ export function renderCylindricalGearSVG(el, shaftOD = 40, selected = false) {
   const hw = fw / 2;
   const cap = Math.min(8, Math.max(4, fw * 0.2));
 
-  // Internal Ring Gear (ISO 3952-2 §5.2.3a: inward-facing C-bracket with inward T-caps)
+  // Internal Ring Gear (ISO 3952-2 §5.2.3a: inward-facing C-brackets at ±rOuter with inward T-caps)
   if (el.gearRole === 'ring' || el.gearRole === 'internal') {
     const rOuter = r;
+    const leg = Math.min(14, rOuter * 0.25);
     return `
       <g class="iso-symbol iso-ring-gear">
         <rect x="${-hw}" y="${-rOuter}" width="${fw}" height="${2 * rOuter}" fill="none" stroke="#64748b" stroke-width="0.9" stroke-dasharray="3,2"/>
-        <path d="M ${-hw} ${-rOuter} L ${hw} ${-rOuter} M ${-hw} ${-rOuter} L ${-hw} ${-rOuter + 14} M ${hw} ${-rOuter} L ${hw} ${-rOuter + 14}"
+        <!-- Top internal ring rim -->
+        <path d="M ${-hw} ${-rOuter} L ${hw} ${-rOuter} M ${-hw} ${-rOuter} L ${-hw} ${-rOuter + leg} M ${hw} ${-rOuter} L ${hw} ${-rOuter + leg}"
               fill="none" stroke="${stroke}" stroke-width="2.4"/>
-        <line x1="${-hw - 4}" y1="${-rOuter + 14}" x2="${-hw + 4}" y2="${-rOuter + 14}" stroke="${stroke}" stroke-width="2"/>
-        <line x1="${hw - 4}" y1="${-rOuter + 14}" x2="${hw + 4}" y2="${-rOuter + 14}" stroke="${stroke}" stroke-width="2"/>
+        <line x1="${-hw - 4}" y1="${-rOuter + leg}" x2="${-hw + 4}" y2="${-rOuter + leg}" stroke="${stroke}" stroke-width="2"/>
+        <line x1="${hw - 4}" y1="${-rOuter + leg}" x2="${hw + 4}" y2="${-rOuter + leg}" stroke="${stroke}" stroke-width="2"/>
         <path d="M ${-hw - 6} ${-rOuter - 5} L ${hw + 6} ${-rOuter - 5}" stroke="${stroke}" stroke-width="1.4" stroke-dasharray="3,2"/>
+        <!-- Bottom internal ring rim -->
+        <path d="M ${-hw} ${rOuter} L ${hw} ${rOuter} M ${-hw} ${rOuter} L ${-hw} ${rOuter - leg} M ${hw} ${rOuter} L ${hw} ${rOuter - leg}"
+              fill="none" stroke="${stroke}" stroke-width="2.4"/>
+        <line x1="${-hw - 4}" y1="${rOuter - leg}" x2="${-hw + 4}" y2="${rOuter - leg}" stroke="${stroke}" stroke-width="2"/>
+        <line x1="${hw - 4}" y1="${rOuter - leg}" x2="${hw + 4}" y2="${rOuter - leg}" stroke="${stroke}" stroke-width="2"/>
+        <path d="M ${-hw - 6} ${rOuter + 5} L ${hw + 6} ${rOuter + 5}" stroke="${stroke}" stroke-width="1.4" stroke-dasharray="3,2"/>
       </g>
     `;
   }
@@ -90,19 +98,26 @@ export function renderCylindricalGearSVG(el, shaftOD = 40, selected = false) {
  * Render an ISO 3952-2 Bevel Gear symbol (§5.2.1b & §5.2.2b) at true 1:1 mm scale
  * with an axial face-width bounding box.
  */
-export function renderBevelGearSVG(el, _shaftOD = 40, selected = false) {
+export function renderBevelGearSVG(el, _shaftOD = 40, selected = false, bevelGeom = null) {
   const stroke = selected ? ACCENT : STROKE_MAIN;
   const d = Math.max(16, getPitchDiameter(el));
-  const rOuter = d / 2;
-  const rInner = rOuter * 0.56;
+  const rOuter = bevelGeom ? bevelGeom.rOuter : d / 2;
+  const rInner = bevelGeom ? bevelGeom.rInner : rOuter * 0.56;
   const dir = el.coneSide < 0 ? -1 : 1;
-  const w = Math.max(6, Number(el.faceWidth) || 35);
+  const w = bevelGeom ? bevelGeom.axialLength : Math.max(6, Number(el.faceWidth) || 35);
+  const backing = Math.max(0, Number(bevelGeom?.backing) || 0);
   const hw = w / 2;
-  const xBack = -dir * hw;
+  const xHeel = -dir * hw;
   const xFront = dir * hw;
+  const xBack = xHeel - dir * backing;
+  const boxMinX = Math.min(xBack, xFront);
+  const boxW = Math.abs(xFront - xBack);
+  const backRectX = Math.min(xBack, xHeel);
+  const m = Math.max(0.5, Number(el.module) || 3);
+  const cosD = Math.max(0.15, Math.cos(bevelGeom?.pitchConeAngleRad ?? (Math.PI / 4)));
+  const rHeelRoot = Math.max(4, rOuter - m * 1.15 * cosD);
 
-  const pts = `${xBack},${-rOuter} ${xFront},${-rInner} ${xFront},${rInner} ${xBack},${rOuter}`;
-  const capLen = 6;
+  const pts = `${xHeel},${-rOuter} ${xFront},${-rInner} ${xFront},${rInner} ${xHeel},${rOuter}`;
 
   // Spiral / straight tooth mark
   const markX = 0;
@@ -115,13 +130,15 @@ export function renderBevelGearSVG(el, _shaftOD = 40, selected = false) {
 
   return `
     <g class="iso-symbol iso-bevel-gear">
-      <!-- True 1:1 axial face-width bounding box -->
-      <rect x="${-hw}" y="${-rOuter - 2}" width="${w}" height="${2 * rOuter + 4}" rx="1.5"
+      <!-- True 1:1 axial envelope from backing plane to toe plane -->
+      <rect x="${boxMinX}" y="${-rOuter - 2}" width="${boxW}" height="${2 * rOuter + 4}" rx="1.5"
             fill="rgba(148,163,184,0.08)" stroke="#64748b" stroke-width="1" stroke-dasharray="3,2"/>
+      ${backing > 0.5 ? `
+        <!-- Bevel backing hub extending behind heel to backing plane -->
+        <rect x="${backRectX}" y="${-rHeelRoot}" width="${backing}" height="${2 * rHeelRoot}"
+              fill="rgba(203, 213, 225, 0.85)" stroke="${stroke}" stroke-width="1.5"/>
+      ` : ''}
       <polygon points="${pts}" fill="${FILL_GEAR}" stroke="${stroke}" stroke-width="2"/>
-      <!-- ISO 3952-2 bevel cone T-caps -->
-      <line x1="${xBack - dir * capLen}" y1="${-rOuter - 3}" x2="${xBack + dir * capLen}" y2="${-rOuter + 3}" stroke="${stroke}" stroke-width="2"/>
-      <line x1="${xBack - dir * capLen}" y1="${rOuter + 3}" x2="${xBack + dir * capLen}" y2="${rOuter - 3}" stroke="${stroke}" stroke-width="2"/>
       <!-- Shaft fixation X -->
       <line x1="-4" y1="-4" x2="4" y2="4" stroke="${stroke}" stroke-width="1.5"/>
       <line x1="-4" y1="4" x2="4" y2="-4" stroke="${stroke}" stroke-width="1.5"/>
@@ -162,24 +179,25 @@ export function renderBearingSVG(el, shaftOD = 40, selected = false) {
       : `<line x1="${-hw}" y1="${yBot}" x2="${hw}" y2="${yBot + h}" stroke="${stroke}" stroke-width="1.3"/>
          <line x1="${-hw}" y1="${yBot + h}" x2="${hw}" y2="${yBot}" stroke="${stroke}" stroke-width="1.3"/>`;
 
-  // Housing ground hatch above top ring & below bottom ring (omitted when outer ring mounts inside a gear bore)
-  const isGearMounted = Boolean(el.mountedGearId);
-  const hatchTopY = yTop - 3;
-  const hatchBotY = yBot + h + 3;
-  const floatingMark = isGearMounted
-    ? ''
-    : isFloating
-      ? `<line x1="${-hw - 2}" y1="${hatchTopY - 2}" x2="${hw + 2}" y2="${hatchTopY - 2}" stroke="${STROKE_MUTED}" stroke-width="1.1" stroke-dasharray="2,2"/>`
-      : `<line x1="${-hw - 4}" y1="${hatchTopY}" x2="${hw + 4}" y2="${hatchTopY}" stroke="${stroke}" stroke-width="1.6"/>
-         <line x1="${-hw - 2}" y1="${hatchTopY}" x2="${-hw - 5}" y2="${hatchTopY - 4}" stroke="${stroke}" stroke-width="1.1"/>
-         <line x1="0" y1="${hatchTopY}" x2="-3" y2="${hatchTopY - 4}" stroke="${stroke}" stroke-width="1.1"/>
-         <line x1="${hw + 2}" y1="${hatchTopY}" x2="${hw - 1}" y2="${hatchTopY - 4}" stroke="${stroke}" stroke-width="1.1"/>`;
-  const bottomHatch = isGearMounted
-    ? ''
-    : `<line x1="${-hw - 4}" y1="${hatchBotY}" x2="${hw + 4}" y2="${hatchBotY}" stroke="${stroke}" stroke-width="1.6"/>
-       <line x1="${-hw - 2}" y1="${hatchBotY}" x2="${-hw - 5}" y2="${hatchBotY + 4}" stroke="${stroke}" stroke-width="1.1"/>
-       <line x1="0" y1="${hatchBotY}" x2="-3" y2="${hatchBotY + 4}" stroke="${stroke}" stroke-width="1.1"/>
-       <line x1="${hw + 2}" y1="${hatchBotY}" x2="${hw - 1}" y2="${hatchBotY + 4}" stroke="${stroke}" stroke-width="1.1"/>`;
+  // Housing ground hatch on whichever race mates to Housing (outer by default; inner for spindle-mounted hubs)
+  const outType = el.outerRaceType || (el.mountedGearId ? 'gear' : 'housing');
+  const inType = el.innerRaceType || 'shaft';
+  const outerGrounded = outType === 'housing';
+  const innerGrounded = inType === 'housing';
+
+  const makeGroundLine = (y, hatchDir) => (
+    isFloating
+      ? `<line x1="${-hw - 2}" y1="${y + hatchDir * 2}" x2="${hw + 2}" y2="${y + hatchDir * 2}" stroke="${STROKE_MUTED}" stroke-width="1.1" stroke-dasharray="2,2"/>`
+      : `<line x1="${-hw - 4}" y1="${y}" x2="${hw + 4}" y2="${y}" stroke="${stroke}" stroke-width="1.6"/>
+         <line x1="${-hw - 2}" y1="${y}" x2="${-hw - 5}" y2="${y + hatchDir * 4}" stroke="${stroke}" stroke-width="1.1"/>
+         <line x1="0" y1="${y}" x2="-3" y2="${y + hatchDir * 4}" stroke="${stroke}" stroke-width="1.1"/>
+         <line x1="${hw + 2}" y1="${y}" x2="${hw - 1}" y2="${y + hatchDir * 4}" stroke="${stroke}" stroke-width="1.1"/>`
+  );
+
+  const outerHatchTop = outerGrounded ? makeGroundLine(yTop - 3, -1) : '';
+  const outerHatchBot = outerGrounded ? makeGroundLine(yBot + h + 3, 1) : '';
+  const innerHatchTop = innerGrounded ? makeGroundLine(yTop + h + 3, 1) : '';
+  const innerHatchBot = innerGrounded ? makeGroundLine(yBot - 3, -1) : '';
 
   return `
     <g class="iso-symbol iso-bearing">
@@ -187,8 +205,10 @@ export function renderBearingSVG(el, shaftOD = 40, selected = false) {
       ${innerSymbolTop}
       <rect x="${-hw}" y="${yBot}" width="${w}" height="${h}" fill="${FILL_BEARING}" stroke="${stroke}" stroke-width="1.6"/>
       ${innerSymbolBot}
-      ${floatingMark}
-      ${bottomHatch}
+      ${outerHatchTop}
+      ${outerHatchBot}
+      ${innerHatchTop}
+      ${innerHatchBot}
     </g>
   `;
 }
@@ -200,7 +220,7 @@ export function renderBoundarySVG(el, selected = false, options = {}) {
   const stroke = selected ? ACCENT : STROKE_MAIN;
 
   if (el.type === 'power_input') {
-    const isVar = el.controlMode === 'speed_variator';
+    const isVar = el.controlMode === 'speed_variator' || el.controlMode === 'power_assist';
     const driveColor = selected ? ACCENT : (isVar ? '#4f46e5' : '#c2410c');
     const fillBg = isVar ? '#eef2ff' : '#fff7ed';
     const textCol = isVar ? '#4338ca' : '#c2410c';
